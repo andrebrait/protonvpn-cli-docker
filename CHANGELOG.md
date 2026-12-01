@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2 — 2026-12-01
+
+### Changed
+
+- Updated the pinned Proton VPN CLI package (`PROTON_CLI_VERSION`) from `1.1.1` to `1.1.2`.
+
 ## 0.1.1 — 2026-11-17
 
 ### Added
