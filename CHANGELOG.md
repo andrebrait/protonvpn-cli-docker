@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Breaking:** `/metrics` has its own HTTP basic credentials, `METRICS_USERNAME` and `METRICS_PASSWORD`, so scrapers no longer need the `API_KEY`, which also controls the VPN. The API key and WebUI sessions no longer grant access to `/metrics`: scrapers that send the bearer key get `401` while both metrics variables are set, and need no authentication while both are empty, even when `WEBUI_PASSWORD` is set. Setting only one of the two stops startup. Switch scrape configurations from `bearer_token_file` to `basic_auth`. `WEBUI_ALLOWED_NETWORKS` still applies.
+
 ## 0.1.2 — 2026-12-01
 
 ### Changed

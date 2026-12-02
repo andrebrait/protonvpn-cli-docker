@@ -1,11 +1,14 @@
 """WebUI: the static page, JSON API and Prometheus metrics on a ThreadingHTTPServer.
 
 The JSON API lives under `/api/v1/`; ROUTES (end of this module) is the one place listing every route.
-Protected routes accept a session cookie or API bearer key while a password is set. POSTs need
+Protected routes accept a session cookie or API bearer key while a password is set; `/metrics` has its own
+HTTP basic credentials instead (METRICS_USERNAME/METRICS_PASSWORD), or none. POSTs need
 `X-Requested-With` unless authenticated by bearer key, and a JSON object body. Log lines carry
 the request line and status only: never bodies, passwords, tokens or 2FA codes.
 """
 
+import base64
+import binascii
 import hmac
 import ipaddress
 import json
@@ -91,9 +94,10 @@ def invalid_value(env: str, value: str) -> str:
 class Ui:
     """State shared by the request threads: sessions, login throttling and the collaborators."""
 
-    def __init__(self, supervisor, store, signin_flow, password: str, api_key: str = ""):
+    def __init__(self, supervisor, store, signin_flow, password: str, api_key: str = "", metrics_credentials: str = ""):
         self.supervisor, self.store, self.signin, self.password = supervisor, store, signin_flow, password
         self.api_key = api_key
+        self.metrics_credentials = metrics_credentials  # "username:password" for /metrics; empty leaves it open
         self.clock = time.monotonic
         self._lock = threading.Lock()
         self._sessions: dict[str, float] = {}  # token -> expiry
@@ -221,6 +225,20 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _metrics_authorized(self) -> bool:
+        """HTTP basic auth with the metrics credentials; the API key and sessions do not apply here."""
+        if not self.ui.metrics_credentials:
+            return True
+        scheme, _, encoded = self.headers.get("Authorization", "").partition(" ")
+        try:
+            given = base64.b64decode(encoded, validate=True)
+        except binascii.Error:
+            given = b""
+        if scheme.lower() == "basic" and hmac.compare_digest(given, self.ui.metrics_credentials.encode()):
+            return True
+        self._json(401, {"error": "metrics credentials required"}, {"WWW-Authenticate": 'Basic realm="metrics"'})
+        return False
+
     # --- routing ---
 
     def do_GET(self) -> None:
@@ -299,6 +317,8 @@ class Handler(BaseHTTPRequestHandler):
         )})
 
     def get_metrics(self, body: dict) -> None:
+        if not self._metrics_authorized():  # answered 401
+            return
         state = self.ui.supervisor.snapshot()
         last = state["traffic"][-1] if state["traffic"] else None  # [monotonic time, rx, tx] of proton0, newest last
         metrics = (
@@ -427,11 +447,11 @@ class Route:
     method: str
     path: str
     handler: Callable  # a Handler method, called as handler(self, body); body is {} for GET
-    auth: bool = True  # needs a session or bearer key while a password is set
+    auth: bool = True  # needs a session or bearer key while a password is set; False routes check their own
 
 
 ROUTES = (
-    Route("GET", "/metrics", Handler.get_metrics),
+    Route("GET", "/metrics", Handler.get_metrics, auth=False),
     Route("GET", "/api/v1/state", Handler.get_state),
     Route("GET", "/api/v1/status", Handler.get_status),
     Route("GET", "/api/v1/port", Handler.get_port),
@@ -475,10 +495,12 @@ class BoundedHTTPServer(ThreadingHTTPServer):
             self._capacity.release()
 
 
-def make_server(port: int, supervisor, store, signin_flow, password: str, api_key: str = "") -> ThreadingHTTPServer:
+def make_server(
+    port: int, supervisor, store, signin_flow, password: str, api_key: str = "", metrics_credentials: str = ""
+) -> ThreadingHTTPServer:
     """Bind the WebUI on all IPv4 interfaces; the caller runs `serve_forever()`."""
     server = BoundedHTTPServer(("0.0.0.0", port), Handler)
-    server.ui = Ui(supervisor, store, signin_flow, password, api_key)
+    server.ui = Ui(supervisor, store, signin_flow, password, api_key, metrics_credentials)
     if not password:
         print(OPEN_WARNING, flush=True)
     print(f"[webui] listening on port {server.server_address[1]}", flush=True)

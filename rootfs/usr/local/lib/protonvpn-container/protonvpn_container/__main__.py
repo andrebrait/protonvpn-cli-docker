@@ -75,14 +75,28 @@ def webui_port(environ=os.environ) -> int:
     return port
 
 
+def metrics_credentials(environ=os.environ) -> str:
+    """"username:password" for /metrics basic auth, or "" when both are empty; never logs the password."""
+    username, password = environ.get("METRICS_USERNAME", ""), environ.get("METRICS_PASSWORD", "")
+    if bool(username) != bool(password):
+        raise ValueError("METRICS_USERNAME and METRICS_PASSWORD must be set together or both left empty")
+    if ":" in username:  # basic auth splits at the first ':'
+        raise ValueError("METRICS_USERNAME must not contain ':'")
+    return f"{username}:{password}" if username else ""
+
+
 def start_webui(supervisor, store, environ=os.environ):
-    """Serve the WebUI from a thread; None when the port cannot be bound (logged: VPN supervision goes on)."""
+    """Serve the WebUI from a thread; None when the port cannot be bound (logged: VPN supervision goes on).
+
+    Raises ValueError for invalid settings.
+    """
     port = webui_port(environ)
+    metrics = metrics_credentials(environ)
     api_key = environ.get("API_KEY", "")
     if api_key and len(api_key) < 32:
         print("[webui] WARNING: API_KEY is shorter than 32 characters; generate one with: openssl rand -hex 32", flush=True)
     try:
-        server = make_server(port, supervisor, store, SigninFlow(), environ.get("WEBUI_PASSWORD", ""), api_key)
+        server = make_server(port, supervisor, store, SigninFlow(), environ.get("WEBUI_PASSWORD", ""), api_key, metrics)
     except OSError as exc:
         print(f"[webui] cannot listen on port {port}: {exc}; the WebUI is disabled", flush=True)
         return None
@@ -119,7 +133,10 @@ def main() -> None:
     stop_requested = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop_requested.set())
-    webui = start_webui(supervisor, store)
+    try:
+        webui = start_webui(supervisor, store)
+    except ValueError as err:  # invalid settings stop the container, like an invalid WEBUI_PORT
+        sys.exit(f"[webui] {err}")
     supervisor.start()
     stop_requested.wait()
     print("[init] stopping", flush=True)

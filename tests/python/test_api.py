@@ -1,4 +1,5 @@
 """HTTP contracts: authorization, focused reads, errors, and the shipped document."""
+import base64
 import json
 import unittest
 from unittest import mock
@@ -92,16 +93,10 @@ class ApiTest(WebuiCase):
         self.assertEqual(self.api("GET", "/api/v1/port?format=text")[1], b"")
         self.assertEqual(self.api("GET", "/api/v1/traffic")[1], {"rx_bytes": 0, "tx_bytes": 0, "samples": []})
 
-    def test_metrics_use_the_same_bearer_cookie_and_open_mode_auth(self):
-        self.assertEqual(self.get("/metrics")[0], 401)
-        self.assertEqual(self.get("/metrics", "session=forged")[0], 401)
-        self.assertEqual(self.api("GET", "/metrics", token="wrong")[0].status, 401)
-        self.assertEqual(self.api("GET", "/metrics")[0].status, 200)
-        self.assertEqual(self.get("/metrics", self.login())[0], 200)
-        self.server.ui.api_key = ""
-        self.assertEqual(self.api("GET", "/metrics")[0].status, 401)
-        self.server.ui.password = ""
+    def test_metrics_without_metrics_credentials_need_no_api_auth(self):
         self.assertEqual(self.get("/metrics")[0], 200)
+        self.assertEqual(self.api("GET", "/metrics", token="wrong")[0].status, 200)
+        self.assertEqual(self.api("GET", "/api/v1/status", token="wrong")[0].status, 401)  # the API stays protected
 
     def test_metrics_export_snapshot_gauges_without_private_state(self):
         cases = (
@@ -280,6 +275,8 @@ class ApiTest(WebuiCase):
         schemes = document["components"]["securitySchemes"]
         self.assertEqual(schemes["bearerAuth"], {"type": "http", "scheme": "bearer"})
         self.assertEqual(schemes["cookieAuth"], {"type": "apiKey", "in": "cookie", "name": "session"})
+        self.assertEqual(schemes["basicAuth"], {"type": "http", "scheme": "basic"})
+        self.assertEqual(document["paths"]["/metrics"]["get"]["security"], [{"basicAuth": []}, {}])
 
     @unittest.skipIf(Draft202012Validator is None, "needs jsonschema: runs in CI, outside the image")
     def test_documented_operations_return_their_actual_contract(self):
@@ -403,3 +400,61 @@ class ApiTest(WebuiCase):
                 finally:
                     server.shutdown()
                     server.server_close()
+
+
+class MetricsAuthTest(WebuiCase):
+    PASSWORD = "hunter2"
+    API_KEY = "test-only-random-looking-key-" + "x" * 40
+    METRICS_CREDENTIALS = "scraper:metrics-only-secret"
+
+    def scrape(self, authorization=None, cookie=None):
+        headers = {"Authorization": authorization} if authorization is not None else {}
+        if cookie:
+            headers["Cookie"] = cookie
+        resp, raw = self.request("GET", "/metrics", headers=headers)
+        return resp, raw
+
+    @staticmethod
+    def basic(credentials):
+        return "Basic " + base64.b64encode(credentials.encode()).decode()
+
+    def test_right_basic_credentials_scrape(self):
+        for authorization in (self.basic(self.METRICS_CREDENTIALS), "basic " + self.basic(self.METRICS_CREDENTIALS)[6:]):
+            resp, raw = self.scrape(authorization)
+            self.assertEqual(resp.status, 200)
+            self.assertIn(b"protonvpn_signed_in 0", raw)
+
+    def test_anything_else_is_401_with_a_basic_challenge(self):
+        cases = {
+            "missing": None,
+            "wrong password": self.basic("scraper:wrong"),
+            "wrong username": self.basic("other:metrics-only-secret"),
+            "password only": self.basic("metrics-only-secret"),
+            "prefix": self.basic("scraper:metrics-only-secre"),
+            "not base64": "Basic scraper:metrics-only-secret",
+            "api key": "Bearer " + self.API_KEY,
+            "api key as basic password": self.basic("scraper:" + self.API_KEY),
+            "webui password": self.basic("scraper:" + self.PASSWORD),
+        }
+        for name, authorization in cases.items():
+            with self.subTest(name):
+                resp, raw = self.scrape(authorization)
+                self.assertEqual(resp.status, 401)
+                self.assertEqual(resp.getheader("WWW-Authenticate"), 'Basic realm="metrics"')
+                self.assertEqual(json.loads(raw), {"error": "metrics credentials required"})
+
+    def test_a_webui_session_does_not_grant_metrics(self):
+        self.assertEqual(self.scrape(cookie=self.login())[0].status, 401)
+
+    def test_metrics_credentials_do_not_grant_the_api(self):
+        resp, _ = self.request("GET", "/api/v1/status", headers={"Authorization": self.basic(self.METRICS_CREDENTIALS)})
+        self.assertEqual(resp.status, 401)
+
+    def test_the_metrics_password_is_never_logged_or_served(self):
+        self.scrape(self.basic(self.METRICS_CREDENTIALS))
+        self.scrape(self.basic("scraper:wrong-guess"))
+        _, state = self.get_json("/api/v1/state", self.login())
+        self.assertNotIn("metrics-only-secret", json.dumps(state))
+        self.assertNotIn("metrics-only-secret", self.out.getvalue())
+        self.assertNotIn("wrong-guess", self.out.getvalue())
+

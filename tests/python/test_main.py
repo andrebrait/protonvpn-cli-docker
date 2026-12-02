@@ -11,8 +11,10 @@ import urllib.request
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
+from protonvpn_container import __main__ as main_module
 from protonvpn_container.__main__ import (
     DAEMON_PID_FILES,
+    metrics_credentials,
     reconnect_interval,
     shutdown,
     start_webui,
@@ -215,6 +217,35 @@ class WebuiPortTest(unittest.TestCase):
         for raw in ("0x2328", "02324", "0", "65536", "+8788", "８７８８", "8788 "):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 webui_port({"WEBUI_PORT": raw})
+
+
+class MetricsCredentialsTest(unittest.TestCase):
+    def test_both_set_or_both_empty(self):
+        self.assertEqual(metrics_credentials({}), "")
+        self.assertEqual(metrics_credentials({"METRICS_USERNAME": "", "METRICS_PASSWORD": ""}), "")
+        self.assertEqual(metrics_credentials({"METRICS_USERNAME": "scraper", "METRICS_PASSWORD": "a:b"}), "scraper:a:b")
+
+    def test_invalid_pairs_are_rejected_without_the_password(self):
+        for environ in (
+            {"METRICS_USERNAME": "scraper"},
+            {"METRICS_PASSWORD": "half-set-secret"},
+            {"METRICS_USERNAME": "", "METRICS_PASSWORD": "half-set-secret"},
+            {"METRICS_USERNAME": "a:b", "METRICS_PASSWORD": "half-set-secret"},
+        ):
+            with self.subTest(environ=sorted(environ)), self.assertRaises(ValueError) as caught:
+                metrics_credentials(environ)
+            self.assertNotIn("half-set-secret", str(caught.exception))
+
+    def test_a_half_set_pair_stops_startup_before_supervision(self):
+        environ = {"METRICS_PASSWORD": "half-set-secret"}
+        with patch.dict(os.environ, environ, clear=True), patch("signal.signal"), \
+                patch.object(main_module, "SettingsStore"), patch.object(main_module, "Supervisor") as supervisor, \
+                self.assertRaises(SystemExit) as caught:
+            main_module.main()
+        self.assertEqual(
+            caught.exception.code, "[webui] METRICS_USERNAME and METRICS_PASSWORD must be set together or both left empty"
+        )
+        supervisor.return_value.start.assert_not_called()
 
 
 class StubSupervisor:
