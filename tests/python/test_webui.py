@@ -88,6 +88,7 @@ class StubSignin:
 class WebuiCase(unittest.TestCase):
     PASSWORD = ""
     API_KEY = ""
+    METRICS_CREDENTIALS = ""
 
     def make_signin(self):
         return StubSignin()
@@ -101,7 +102,9 @@ class WebuiCase(unittest.TestCase):
         self.environ = {}
         self.store = SettingsStore(self.settings_path, environ=self.environ)
         self.sup, self.signin = StubSupervisor(), self.make_signin()
-        self.server = webui.make_server(0, self.sup, self.store, self.signin, self.PASSWORD, self.API_KEY)
+        self.server = webui.make_server(
+            0, self.sup, self.store, self.signin, self.PASSWORD, self.API_KEY, self.METRICS_CREDENTIALS
+        )
         self.port = self.server.server_address[1]
         thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()

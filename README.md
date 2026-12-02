@@ -156,7 +156,8 @@ Container-only configuration is not editable in the WebUI:
 | `WEBUI_PORT` | `8788` | Internal WebUI/API listen port, decimal `1`–`65535` without leading zeros. Invalid values stop startup. Update Docker's port mapping if changed. |
 | `WEBUI_ALLOWED_NETWORKS` | empty | Comma-separated IPv4/IPv6 CIDRs or addresses allowed to reach the WebUI and API port. Empty allows any non-VPN source. Recreate the container to change it. See [WebUI network allowlist](#webui-network-allowlist). |
 | `WEBUI_PASSWORD` | empty | WebUI password, distinct from your Proton password. Empty enables open mode with a log warning and dismissible banner. |
-| `API_KEY` | empty | Separate bearer credential for scripts. Empty disables bearer-token access, not open-mode access. |
+| `API_KEY` | empty | Separate bearer credential for scripts. Empty disables bearer-token access, not open-mode access. Does not grant access to `/metrics`. |
+| `METRICS_USERNAME`, `METRICS_PASSWORD` | empty | HTTP basic credentials for [`/metrics`](#metrics), separate from `WEBUI_PASSWORD` and `API_KEY`. Set both to protect the endpoint; leave both empty for unauthenticated scraping. Setting only one stops startup. |
 | `TZ` | `UTC` | Timezone for logs. |
 | `DEBUG` | `false` | `true` / `false`; verbose CLI and NetworkManager logging. Review logs before sharing them. |
 | `RECONNECT_INTERVAL` | `30` | Supervisor connection-check interval in seconds (at least 1). |
@@ -282,7 +283,13 @@ The WebUI admits at most 32 simultaneous request handlers. Excess TCP connection
 
 ## Metrics
 
-`GET /metrics` serves Prometheus 0.0.4 text on the same `WEBUI_PORT`, suitable for VictoriaMetrics/vmagent or Prometheus. It uses the API's bearer/session authentication and `WEBUI_ALLOWED_NETWORKS`; it is not a public authentication bypass. Set both `WEBUI_PASSWORD` and `API_KEY` for protected scraping, because an empty WebUI password enables open mode.
+`GET /metrics` serves Prometheus 0.0.4 text on the same `WEBUI_PORT`, suitable for VictoriaMetrics/vmagent or Prometheus. It has its own authentication, so a scraper never needs the `API_KEY`, which also controls the VPN:
+
+- **`METRICS_USERNAME` and `METRICS_PASSWORD` both set:** scrapes must send exactly those credentials with HTTP basic authentication; anything else gets `401` with `WWW-Authenticate: Basic realm="metrics"`.
+- **Both empty or unset:** `/metrics` needs no authentication, even when `WEBUI_PASSWORD` and `API_KEY` are set.
+- **Only one set:** the container stops at startup with an error.
+
+The API key and WebUI sessions do not grant access to `/metrics`, and the metrics credentials do not grant access to the WebUI or API. `WEBUI_ALLOWED_NETWORKS` applies to `/metrics` as to the rest of the port.
 
 Metrics carry no labels containing account names, IP addresses, servers, errors, or credentials. A scrape reads the supervisor's current snapshot only; it does not run CLI commands or traffic probes.
 
@@ -299,13 +306,15 @@ Metrics carry no labels containing account names, IP addresses, servers, errors,
 | `protonvpn_recovery_attempts_total` | Counter of stalled-tunnel recovery attempts since the container started. |
 | `protonvpn_health_checks_total`, `protonvpn_health_check_failures_total` | Counters of traffic checks, every 30 seconds while signed in and not user-disconnected, and of failed ones. While that wanted tunnel is not connected, each check counts as failed without probing, so the failure ratio covers outages too. |
 
-Example vmagent/Prometheus scrape configuration (store the VPN container's `API_KEY` in the referenced file, readable only by the scraper):
+Example vmagent/Prometheus scrape configuration (store the VPN container's `METRICS_PASSWORD` in the referenced file, readable only by the scraper; drop `basic_auth` when both metrics variables are empty):
 
 ```yaml
 scrape_configs:
   - job_name: protonvpn
     metrics_path: /metrics
-    bearer_token_file: /etc/vmagent/secrets/protonvpn_api_key
+    basic_auth:
+      username: scraper  # the VPN container's METRICS_USERNAME
+      password_file: /etc/vmagent/secrets/protonvpn_metrics_password
     static_configs:
       - targets: ["192.168.1.10:8788"]
 ```

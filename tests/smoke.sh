@@ -638,6 +638,7 @@ assert "bad LAN fails closed" fails_closed "t5b-$$-bad" LAN_NETWORKS=192.0.2.0/3
 for port in 0 0x2328 02324; do
   assert "ambiguous WEBUI_PORT '$port' fails closed" fails_closed "t5b-$$-badport$port" "WEBUI_PORT=$port" WEBUI_PORT
 done
+assert "half-set metrics credentials fail closed" fails_closed "t5b-$$-badmetrics" METRICS_USERNAME=scraper METRICS_PASSWORD
 
 # Full rules may fail on matches unavailable in the kernel even though the deny-only baseline is supported.
 # An unavailable IPv6 filter has a different, disruptive fallback: every non-loopback interface is disabled.
