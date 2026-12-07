@@ -359,7 +359,11 @@ Before a release, complete [the credentialed manual checklist](docs/manual-test.
 1. Open [Actions → Release](https://github.com/andrebrait/protonvpn-cli-docker/actions/workflows/release.yml) and select **Run workflow**.
 2. Select `main`, enter an unused version such as `0.2.2`, and click **Run workflow**.
 
-The workflow runs CI, tags the tested `main` commit as `vX.Y.Z`, and checks the `linux/amd64` and `linux/arm64` images before publishing their GHCR tags and a GitHub release with generated notes. If a job fails after the Git tag is created, use **Re-run failed jobs** on the same run.
+The workflow runs CI, tags the tested `main` commit as `vX.Y.Z`, and checks the `linux/amd64` and `linux/arm64` images before publishing their GHCR tags and a GitHub release with generated notes.
+
+For a transient failure, use **Re-run failed jobs** on the same run. If a fix requires a new commit, merge the fix and run **Release** with the next unused version. Keep any reserved tag at its original commit.
+
+If a newer release has already published, leave the older run as-is. Re-running it can move the `latest` and `X.Y` image tags back to the older build.
 
 ### Known dependency advisories — reviewed 2026-11-02
 

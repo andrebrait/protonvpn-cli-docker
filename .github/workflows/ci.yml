@@ -90,7 +90,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ inputs.release_version }}
-        run: gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$GITHUB_SHA" --silent
+        shell: bash
+        run: |
+          ref="refs/tags/v$VERSION"
+          if gh api --method POST "repos/$GH_REPO/git/refs" -f ref="$ref" -f sha="$GITHUB_SHA" --silent; then
+            exit 0
+          fi
+          # When the tag is annotated, the sorted, peeled ref comes last.
+          target=$(git ls-remote --exit-code --sort=refname "$GITHUB_SERVER_URL/$GH_REPO.git" "$ref" "$ref^{}" | tail -n 1 | cut -f 1)
+          if [[ "$target" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag v$VERSION points to a different commit. Choose a new version."
+            exit 1
+          fi
+          releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "v$VERSION" <<< "$releases"; then
+            echo "::error::v$VERSION already has a GitHub release. Choose a new version."
+            exit 1
+          fi
+          echo "Reusing tag v$VERSION for the same tested commit."
 
   publish:
     needs: [smoke, tag]
