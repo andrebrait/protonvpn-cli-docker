@@ -1,0 +1,21 @@
+name: Release
+run-name: Release v${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (X.Y.Z, without the v prefix)
+        type: string
+        required: true
+
+concurrency: release
+
+jobs:
+  release:
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_version: ${{ inputs.version }}
