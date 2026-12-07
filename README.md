@@ -6,7 +6,7 @@ Run the official Proton VPN CLI in Docker, with a WebUI and a shared VPN network
 
 The image uses Debian 13 slim and includes the CLI, NetworkManager, WireGuard tools, firewall tools, and all runtime dependencies at build time. It does not install packages on startup. A supervisor manages connections and NAT-PMP port forwarding; the WebUI handles sign-in, settings, status, and traffic.
 
-Every build installs exactly one reviewed Proton release: **CLI 1.1.3** with **API core 6.1.1**, pinned in the [`Dockerfile`](Dockerfile) and printed in the build output. A new Proton release is adopted by changing those pins after it is tested, never by merely rebuilding. Published tags are `latest` and, for each release, `X.Y.Z` and `X.Y` (currently `0.2.0` and `0.2`). The Debian 13 slim base is refreshed at every build.
+Every build installs exactly one reviewed Proton release: **CLI 1.1.3** with **API core 6.1.1**, pinned in the [`Dockerfile`](Dockerfile) and printed in the build output. A new Proton release is adopted by changing those pins after it is tested, never by merely rebuilding. Published tags are `latest` and, for each release, `X.Y.Z` and `X.Y`. The Debian 13 slim base is refreshed at every build.
 
 **Proton does not officially support headless use.** This project supplies the container integration; an upstream CLI change can break it. It is not affiliated with Proton AG. The icon is Proton AG's trademark, used to identify the Proton VPN service.
 
@@ -355,6 +355,15 @@ CLI logs are persisted at `/config/cache/VPN/logs/vpn-cli.log`. Check firewall s
 Use [the Unraid template](https://github.com/andrebrait/unraid-templates/blob/main/templates/protonvpn.xml) from the [andrebrait/unraid-templates](https://github.com/andrebrait/unraid-templates) catalog, which also explains manual installation. Map `/config` to `/mnt/user/appdata/protonvpn`. Set `WEBUI_PASSWORD`, leave VPN setting variables empty for WebUI control, and open **WebUI** to sign in. Use **Console** for interactive CLI access. The template is not yet listed in Community Applications.
 
 Before a release, complete [the credentialed manual checklist](docs/manual-test.md) on the target host. FIDO2 and real arm64 VPN behavior remain unverified unless separately recorded there.
+
+1. Open [Actions → Release](https://github.com/andrebrait/protonvpn-cli-docker/actions/workflows/release.yml) and select **Run workflow**.
+2. Select `main`, enter an unused version such as `0.2.2`, and click **Run workflow**.
+
+The workflow runs CI, tags the tested `main` commit as `vX.Y.Z`, and checks the `linux/amd64` and `linux/arm64` images before publishing their GHCR tags and a GitHub release with generated notes.
+
+For a transient failure, use **Re-run failed jobs** on the same run. If a fix requires a new commit, merge the fix and run **Release** with the next unused version. Keep any reserved tag at its original commit.
+
+If a newer release has already published, leave the older run as-is. Re-running it can move the `latest` and `X.Y` image tags back to the older build.
 
 ### Known dependency advisories — reviewed 2026-11-02
 
