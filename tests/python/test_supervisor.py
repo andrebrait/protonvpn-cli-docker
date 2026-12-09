@@ -1820,6 +1820,34 @@ class RecoveryTest(HealthCase):
         self.tick(30)
         self.assertEqual(self.cli.argvs("connect"), [("connect", "--country", "DE"), ("connect", "--country", "NL")])
 
+    def test_editing_country_order_counts_a_subsequent_drop_on_the_same_first_country(self):
+        self.make(file={"COUNTRIES": "DE, CH"})
+        self.tick()
+        self.assertTrue(self.apply("COUNTRIES", "DE, NL")[0])
+        self.cli.connected = False
+        self.cli.connect_rc = 1
+        self.tick(30)
+        self.tick(30)
+        self.assertEqual(self.cli.argvs("connect"), [("connect", "--country", country) for country in ("DE", "DE", "NL")])
+
+    def test_editing_country_order_retries_immediately_during_backoff(self):
+        for recovering in (False, True):
+            with self.subTest(recovering=recovering):
+                self.setUp()
+                self.make(file={"COUNTRIES": "DE, CH"})
+                if recovering:
+                    self.tick()
+                    self.tool.responses[PROBE] = TIMED_OUT
+                    self.probe_now()
+                    self.queue_recovery()
+                self.cli.connect_rc = 1
+                self.tick()
+                attempts = len(self.cli.argvs("connect"))
+                self.assertTrue(self.apply("COUNTRIES", "NL, CH")[0])
+                self.tick()
+                self.assertEqual(len(self.cli.argvs("connect")), attempts + 1)
+                self.assertEqual(self.cli.argvs("connect")[-1], ("connect", "--country", "NL"))
+
     def test_invalid_country_order_does_not_connect_outside_the_list(self):
         self.make(environ={"COUNTRIES": "DE, --random"})
         self.tick()

@@ -299,13 +299,16 @@ class Supervisor:
         with self._lock:
             self._target_failures = 0
             connected, user_disconnected = self._st.connected, self._user_disconnected
-            if env in ("COUNTRIES", "FALLBACK_COUNTRY"):
-                if env == "COUNTRIES" or not value:
-                    self._target_country = ""
-                elif self._target_country:
+            if env == "FALLBACK_COUNTRY":
+                if self._target_country:
                     self._target_country = value  # keep the legacy backup selected when editing its country
                 return True, "saved; applies to future reconnects"
             self._target_country = ""
+            if env == "COUNTRIES":
+                if connected:
+                    return True, "saved; applies to future reconnects"
+                if not user_disconnected and self._recovery_retry_at is not None:
+                    self._recovery_retry_at = self._clock()
         if not connected:
             if user_disconnected:
                 return True, "saved; applies at next connect"
