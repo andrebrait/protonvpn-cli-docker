@@ -294,6 +294,8 @@ class Supervisor:
             self._target_failures = 0
             connected, user_disconnected = self._st.connected, self._user_disconnected
             if env == "FALLBACK_COUNTRY":
+                if not value:
+                    self._using_fallback = False
                 return True, "saved; applies to future reconnects"
             self._using_fallback = False
         if not connected:

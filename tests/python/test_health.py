@@ -58,8 +58,8 @@ class BackupProbeTest(unittest.TestCase):
         self.assertEqual(args[-1], "https://8.8.8.8/")
 
     def test_failed_transport_at_both_services_reports_both_errors(self):
-        tool = mock.Mock(side_effect=[Result(28, "timeout"), Result(22, "HTTP error")])
-        with self.assertRaisesRegex(ProbeError, "Cloudflare: timeout; Google: HTTP error"):
+        tool = mock.Mock(side_effect=[Result(28, "timeout"), Result(28, "curl: (28) Connection timed out after 5001 milliseconds\n000")])
+        with self.assertRaisesRegex(ProbeError, r"Cloudflare: timeout; Google: curl: \(28\) Connection timed out$"):
             probe_tunnel(tool)
 
 

@@ -1802,20 +1802,25 @@ class RecoveryTest(HealthCase):
         ])
 
     def test_stable_backup_forgives_prior_failures_without_switching_back(self):
-        self.cli.connect_rc = 1
-        self.make(environ={"COUNTRY": "DE", "FALLBACK_COUNTRY": "CH"})
-        self.tick()
-        self.tick(30)
-        self.tick(60)  # first Swiss attempt also fails
-        self.cli.connect_rc = 0
-        self.tick(120)
-        self.probe_now()
-        for _ in range(5):
-            self.probe_now(60)
-            self.tick()
-        self.cli.connected = False
-        self.tick(30)
-        self.assertEqual(self.cli.argvs("connect")[-2:], [("connect", "--country", "CH")] * 2)
+        for minutes, next_country in ((4, "DE"), (5, "CH")):
+            with self.subTest(minutes=minutes):
+                self.setUp()
+                self.cli.connect_rc = 1
+                self.make(environ={"COUNTRY": "DE", "FALLBACK_COUNTRY": "CH"})
+                self.tick()
+                self.tick(30)
+                self.tick(60)  # first Swiss attempt also fails
+                self.cli.connect_rc = 0
+                self.tick(120)
+                self.probe_now()
+                for _ in range(minutes):
+                    self.probe_now(60)
+                    self.tick()
+                self.cli.connected = False
+                self.tick(30)
+                self.assertEqual(self.cli.argvs("connect")[-2:], [
+                    ("connect", "--country", "CH"), ("connect", "--country", next_country),
+                ])
 
     def test_failed_manual_country_change_does_not_skip_the_restored_primary(self):
         self.make(environ={"FALLBACK_COUNTRY": "CH"})
@@ -1841,6 +1846,27 @@ class RecoveryTest(HealthCase):
         self.tick(30)
         self.tick(30)
         self.assertEqual(self.cli.argvs("connect")[-2:], [("connect", "--country", "GB")] * 2)
+
+    def test_disabling_and_reenabling_failover_requires_new_primary_failures(self):
+        self.make(environ={"COUNTRY": "DE"})
+        self.store.save("FALLBACK_COUNTRY", "CH")
+        self.cli.connect_rc = 1
+        self.tick()
+        self.tick(30)
+        self.cli.connect_rc = 0
+        self.tick(60)
+        self.assertTrue(self.sup.apply_setting("FALLBACK_COUNTRY", "")[0])
+        self.assertTrue(self.sup.apply_setting("FALLBACK_COUNTRY", "GB")[0])
+        self.cli.connected = False
+        self.cli.connect_rc = 1
+        self.tick(30)
+        self.tick(30)
+        self.tick(60)
+        self.assertEqual(self.cli.argvs("connect")[-3:], [
+            ("connect", "--country", "DE"),
+            ("connect", "--country", "DE"),
+            ("connect", "--country", "GB"),
+        ])
 
     def test_a_late_connect_failure_is_not_counted_against_the_new_target(self):
         self.cli.connect_rc = 1

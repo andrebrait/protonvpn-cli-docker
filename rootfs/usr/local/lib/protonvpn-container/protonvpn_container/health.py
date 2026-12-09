@@ -33,7 +33,8 @@ def _fetch(tool, url: str, *options: str) -> str:
         "--show-error", *options, url, timeout=PROBE_TIMEOUT,
     )
     if res.rc != 0:
-        reason = (res.out.strip().splitlines() or [""])[-1].partition(" after ")[0]
+        lines = res.out.strip().splitlines() or [""]
+        reason = next((line for line in reversed(lines) if line.startswith("curl: ")), lines[-1]).partition(" after ")[0]
         raise ProbeError(reason[:REASON_MAX] or f"curl exited with code {res.rc}")
     return res.out
 
