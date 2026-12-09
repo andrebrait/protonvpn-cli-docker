@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from urllib.parse import parse_qs, urlsplit
 
-from .config import CHOICES, SETTINGS
+from .config import CHOICES, COUNTRIES_SYNTAX, SETTINGS, country_order
 
 OPEN_WARNING = "[webui] WARNING: WEBUI_PASSWORD is not set; the WebUI is open to anyone who can reach it"
 CSRF_HEADER, CSRF_VALUE = "X-Requested-With", "protonvpn-webui"
@@ -35,7 +35,7 @@ SESSION_TTL = 7 * 24 * 3600
 MAX_BODY = 8192
 MAX_VALUE = 256
 LOGIN_FAILURES, LOGIN_WINDOW, LOGIN_LOCKOUT = 5, 60, 60  # failures per window per client address, lockout seconds
-OPTION_RISK = ("SERVER", "COUNTRY", "CITY")  # passed to `protonvpn connect`: a leading '-' would be an option
+OPTION_RISK = ("SERVER", "COUNTRY", "FALLBACK_COUNTRY", "CITY")  # passed to `protonvpn connect`: a leading '-' would be an option
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -84,6 +84,8 @@ def invalid_value(env: str, value: str) -> str:
         return f"must be one of: {', '.join(CHOICES[env])}"
     if kind == "bool" and value not in ("", "true", "false"):
         return "must be true or false"
+    if env == "COUNTRIES" and country_order(value) is None:
+        return COUNTRIES_SYNTAX
     if env in OPTION_RISK and value.lstrip().startswith("-"):
         return "must not start with '-'"
     if env == "CUSTOM_DNS" and value and not custom_dns_ok(value):

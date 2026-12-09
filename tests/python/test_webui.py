@@ -498,6 +498,9 @@ class SettingsTest(WebuiCase):
             {"env": "SERVER", "value": "-h"},  # would parse as a CLI option
             {"env": "SERVER", "value": "--help"},
             {"env": "COUNTRY", "value": "--random"},
+            {"env": "COUNTRIES", "value": "DE,--random"},
+            {"env": "COUNTRIES", "value": "DE,,CH"},
+            {"env": "FALLBACK_COUNTRY", "value": "--random"},
             {"env": "CITY", "value": " -x"},
             {"env": "CITY", "value": "line\nbreak"},
             {"env": "NETSHIELD", "value": "bogus"},
@@ -546,6 +549,8 @@ class SettingsTest(WebuiCase):
 
     def test_valid_values_pass(self):
         for env, value in (
+            ("COUNTRIES", "de, CH, NL"),
+            ("COUNTRIES", ""),
             ("SERVER", "NL#914"),
             ("COUNTRY", "United States"),
             ("CITY", ""),  # clears the saved value
@@ -681,7 +686,7 @@ class TrafficCheckTest(WebuiCase):
             {
                 "connected": True,
                 "tunnel_healthy": False,
-                "health_error": "no successful check in the last 60 s",
+                "health_error": "no successful check in the last 90 s",
                 "health_checked_ago": 75.0,
             },
         )

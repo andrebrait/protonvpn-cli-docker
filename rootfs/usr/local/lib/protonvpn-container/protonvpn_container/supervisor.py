@@ -20,8 +20,10 @@ import time
 import traceback
 
 from . import cli
-from .config import DEFAULTS, SETTINGS, SettingsStore, connect_args, is_true, settings_pairs
-from .health import FRESH_FOR, HEALTH_FILE, TUNNEL, ProbeError, active_handshake, probe, write_health
+from .config import (
+    COUNTRIES_SYNTAX, DEFAULTS, SETTINGS, SettingsStore, connect_args, connection_countries, is_true, settings_pairs,
+)
+from .health import FRESH_FOR, HEALTH_FILE, TUNNEL, ProbeError, probe_tunnel, write_health
 from .parsing import (
     Status,
     parse_account,
@@ -39,9 +41,11 @@ BACKOFF = (30, 60, 120, 300)
 NATPMP_EVERY = 45
 NATPMP_LEASE = 60  # seconds a mapping lives without a renewal
 NATPMP_DELETE_TIMEOUT = 2
-HEALTH_EVERY = 30  # seconds between probes, counted from the end of one
+HEALTH_EVERY = 60  # seconds between probes, counted from the end of one
 HEALTH_POLL = 1  # the worker looks for a newly connected tunnel this often
-RECOVERY_AFTER = 180  # unchanged handshake despite active tunnel traffic, not an echo-service outage
+RECOVERY_AFTER = 180  # sustained failure of both endpoints on the same connection
+FAILOVER_AFTER = 2  # connect failures or stalled connections on the same target
+STABLE_AFTER = 300  # passing checks long enough to forgive prior failures on this target
 TRAFFIC_EVERY = 5
 TRAFFIC_KEEP = 180  # 15 minutes
 # Cap for `protonvpn disconnect` during shutdown; the caller's total budget may be shorter.
@@ -135,7 +139,12 @@ class Supervisor:
         self._health_io = threading.Lock()  # serialises the file writes; taken before _lock
         self._health_published: bool | None = None  # what the file says; None: not written yet, or the write failed
         self._health_write_failed = False
-        self._handshake = self._handshake_since = None
+        self._failed_since: float | None = None
+        self._healthy_since: float | None = None
+        self._target_country = ""
+        self._connected_country: str | None = None  # None when the CLI connected outside the supervisor
+        self._target_failures = 0
+        self._connect_request = 0
         self._recovery_gen: int | None = None
         self._recovery_retry_at: float | None = None
         self._lease_end = self._lease_timer = None  # of the published port: the timer clears it unless a renewal replaced it
@@ -211,10 +220,14 @@ class Supervisor:
 
     def request_connect(self) -> None:
         with self._lock:
+            self._connect_request += 1
             self._user_disconnected = self._disconnect_pending = False
             self._failures = 0
             self._recovery_gen = self._recovery_retry_at = None
-            self._handshake = self._handshake_since = None
+            self._failed_since = None
+            if not self._st.connected:
+                self._target_country = ""
+            self._target_failures = 0
         self._next_check = 0.0
         self._next_natpmp = 0.0
 
@@ -281,8 +294,21 @@ class Supervisor:
             return True, "unchanged"
         previous = current if self._store.source(env) == "file" else ""
         self._store.save(env, value)
+        if env in ("SERVER", "COUNTRY", "CITY", "FALLBACK_COUNTRY") and self._store.effective("COUNTRIES").strip():
+            return True, "saved; applies when country order is cleared"
         with self._lock:
+            self._target_failures = 0
             connected, user_disconnected = self._st.connected, self._user_disconnected
+            if env == "FALLBACK_COUNTRY":
+                if self._target_country:
+                    self._target_country = value  # keep the legacy backup selected when editing its country
+                return True, "saved; applies to future reconnects"
+            self._target_country = ""
+            if env == "COUNTRIES":
+                if connected:
+                    return True, "saved; applies to future reconnects"
+                if not user_disconnected and self._recovery_retry_at is not None:
+                    self._recovery_retry_at = self._clock()
         if not connected:
             if user_disconnected:
                 return True, "saved; applies at next connect"
@@ -292,9 +318,11 @@ class Supervisor:
             return True, "saved; connecting"
         self._withdraw_forwarding()  # cleanup needs the old tunnel's source identity
         self._drop_connection()  # reconnecting: the old connection and its port are gone from here on
+        self._was_connected = False
         say(self._run("disconnect").out)
-        if self._connect():
+        if self._connect(automatic=False):
             with self._lock:
+                self._was_connected = self._st.connected
                 return True, "reconnected" if self._st.connected else "saved; applies at next connect"
         self._store.save(env, previous)
         with self._lock:
@@ -345,6 +373,8 @@ class Supervisor:
         with self._lock:
             if self._stop.is_set():
                 return
+            if st.connected and (not self._was_connected or self._st.server != st.server):
+                self._connected_country = None
             self._signed_in, self._account, self._st, self._check_error = bool(account), account, st, ""
             disconnect = self._disconnect_pending and self._user_disconnected
         disconnect_failed = False
@@ -375,6 +405,8 @@ class Supervisor:
                 self._unapplied_checks = 0  # not while a kill-switch is only deferred: that is not a success
         with self._lock:
             action = decide(bool(account), st.connected, self._user_disconnected)  # read intent after the CLI calls
+            if self._was_connected and action == "connect":
+                self._target_failed(connected=True)
         hold = bool(pending) and self._unapplied_checks < SETTINGS_RETRIES
         if action == "connect" and hold:
             log(
@@ -414,15 +446,17 @@ class Supervisor:
                     return True
             elif not (
                 self._recovery_gen == self._health_gen and self._st.connected and self._health_error
-                and self._handshake_since is not None and self._clock() - self._handshake_since >= RECOVERY_AFTER
+                and self._failed_since is not None and self._clock() - self._failed_since >= RECOVERY_AFTER
             ):
                 self._recovery_gen = None
                 return False
+            else:
+                self._target_failed(connected=True)
             self._recovery_retry_at = float("inf")  # requests can cancel while bounded CLI calls are running
             self._counters["recovery_attempts_total"] += 1
         self._drop_connection(recovering=True)
         self._was_connected = False
-        log("[protonvpn] tunnel handshake stalled; recovering without signing out")
+        log("[protonvpn] tunnel traffic stalled; recovering without signing out")
         info = self._run("info")
         with self._lock:
             if self._stop.is_set() or self._user_disconnected or self._recovery_retry_at is None:
@@ -494,7 +528,22 @@ class Supervisor:
             return False
         return True
 
-    def _connect(self) -> bool:
+    def _target_failed(self, *, connected: bool = False) -> None:
+        """Count a failure on the current target while holding _lock."""
+        targets = connection_countries(self._store)
+        if targets is None or len(targets) < 2:
+            return
+        index = targets.index(self._target_country) if self._target_country in targets else 0
+        if connected and self._connected_country != targets[index]:
+            return
+        self._target_failures += 1
+        if self._target_failures >= FAILOVER_AFTER:
+            self._target_country = targets[(index + 1) % len(targets)]
+            self._target_failures = 0
+            target = self._target_country or "primary target"
+            log(f"[protonvpn] repeated tunnel failures; switching to {target}")
+
+    def _connect(self, *, automatic: bool = True) -> bool:
         """False means a connection failure; a canceled attempt is handled without backoff or target rollback."""
         with self._lock:
             if self._stop.is_set() or self._user_disconnected:
@@ -502,7 +551,16 @@ class Supervisor:
         if not self._pin_protocol():  # target changes also enter here directly
             return False
         self._mappings.clear()  # a fresh connect may have a different Proton source identity
-        res = self._run("connect", *connect_args(self._store))
+        with self._lock:
+            selected = self._target_country
+            request = self._connect_request
+        targets = connection_countries(self._store)
+        if targets is None:
+            with self._lock:
+                self._last_error = COUNTRIES_SYNTAX
+            return False
+        country = selected if selected in targets else targets[0]
+        res = self._run("connect", *connect_args(self._store, country))
         say(res.out)
         with self._lock:
             canceled = self._stop.is_set() or self._user_disconnected
@@ -511,9 +569,13 @@ class Supervisor:
         with self._lock:
             canceled = canceled or self._stop.is_set() or self._user_disconnected
             if not canceled:
+                current_request = request == self._connect_request
+                count_failure = automatic and current_request
                 self._counters["connect_attempts_total"] += 1
                 if rejected:
                     self._counters["connect_failures_total"] += 1
+                    if count_failure:
+                        self._target_failed()
                     return False
                 self._st = st
                 ok = res.rc == 0 and st.connected
@@ -521,6 +583,11 @@ class Supervisor:
                 self._last_error = "" if ok else (res.out.strip() or f"connect failed (exit code {res.rc})")
                 if ok:
                     self._exit_ip, self._check_error = parse_exit_ip(res.out), ""
+                    self._connected_country = country
+                    if current_request:
+                        self._target_country = country
+                elif count_failure:
+                    self._target_failed()
         if canceled:  # stop or the user's disconnect may have preceded this late connect
             if not rejected:  # protocol rejection already made the bounded disconnect attempt
                 say(self._run("disconnect", timeout=STOP_DISCONNECT_TIMEOUT).out)
@@ -534,7 +601,7 @@ class Supervisor:
     # --- tunnel health: its own thread, see the module docstring ---
 
     def health_tick(self) -> None:
-        """Probe without the CLI lock. Echo failure alone is observational; active handshake evidence can queue recovery."""
+        """Probe without the CLI lock and queue recovery only after sustained failure of both endpoints."""
         now = self._clock()
         with self._lock:
             wanted = self._signed_in and not (self._user_disconnected or self._disconnect_pending or self._stop.is_set())
@@ -550,26 +617,31 @@ class Supervisor:
             generation = self._health_gen
             self._next_probe = now + HEALTH_EVERY  # also when the probe breaks: it must not spin
         try:  # no lock held: this waits for the network
-            ip, error = probe(self._tool), ""
+            ip, error = probe_tunnel(self._tool), ""
         except ProbeError as exc:
             ip, error = "", str(exc)
-        handshake = active_handshake(self._tool) if error else None
         found = ""
         with self._lock:
             if generation != self._health_gen or not self._st.connected or self._stop.is_set():
                 return  # made on a connection that is gone, or shutdown began: not a result for the current one
             done = self._clock()
-            previous, first = self._health_error, self._health_at is None
+            previous, checked_at = self._health_error, self._health_at
             self._health_at, self._health_error, self._next_probe = done, error, done + HEALTH_EVERY
-            if self._signed_in and not (self._user_disconnected or self._disconnect_pending):  # only a wanted tunnel's checks
+            wanted = self._signed_in and not (self._user_disconnected or self._disconnect_pending)
+            if wanted:
                 self._counters["health_checks_total"] += 1
                 self._counters["health_check_failures_total"] += bool(error)
-            if not error or handshake is None or self._user_disconnected or self._disconnect_pending:
-                self._handshake = self._handshake_since = self._recovery_gen = None
-            elif handshake != self._handshake:
-                self._handshake, self._handshake_since, self._recovery_gen = handshake, done, None
-            elif self._handshake_since is not None and done - self._handshake_since >= RECOVERY_AFTER:
-                if self._recovery_gen is None and self._recovery_retry_at is None and self._signed_in:
+            if not error:
+                self._failed_since = self._recovery_gen = None
+                if self._healthy_since is None or checked_at is None or done - checked_at > FRESH_FOR:
+                    self._healthy_since = done
+                elif done - self._healthy_since >= STABLE_AFTER:
+                    self._target_failures = 0
+            else:
+                self._healthy_since = None
+                if self._failed_since is None:
+                    self._failed_since = done
+                elif done - self._failed_since >= RECOVERY_AFTER and wanted:
                     self._recovery_gen = generation
             if ip and not self._exit_ip:  # the connect output stays the primary source
                 self._exit_ip = found = ip
@@ -577,7 +649,7 @@ class Supervisor:
             log(f"[health] tunnel check failed: {error}")
         elif not error and previous:
             log("[health] tunnel check recovered")
-        elif not error and first:
+        elif not error and checked_at is None:
             log("[health] tunnel check passed")
         if found:
             log(f"[protonvpn] exit IP {found}")
@@ -604,7 +676,7 @@ class Supervisor:
         with self._lock:
             self._health_gen += 1
             self._health_at, self._health_error, self._next_probe = None, "", 0.0
-            self._handshake = self._handshake_since = self._recovery_gen = None
+            self._failed_since = self._healthy_since = self._recovery_gen = None
         self._publish_health()
 
     def _publish_health(self) -> None:
@@ -636,6 +708,9 @@ class Supervisor:
         self._unapplied_checks = 0
         with self._lock:
             self._settings_errors = {}
+            self._target_country = ""
+            self._connected_country = None
+            self._target_failures = 0
 
     def _wanted(self) -> list[tuple[str, list[str]]]:
         return [*settings_pairs(self._store), KILL_SWITCH_PAIR]

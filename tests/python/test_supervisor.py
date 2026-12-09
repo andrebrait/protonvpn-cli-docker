@@ -19,11 +19,12 @@ CONNECT_OUT = "Connected to NL#914 in Amsterdam, Netherlands. \nYour new IP addr
 UDP = ("natpmpc", "-a", "1", "0", "udp", "60", "-g", "10.2.0.1")
 TCP = ("natpmpc", "-a", "1", "0", "tcp", "60", "-g", "10.2.0.1")
 WG = ("wg", "show", "proton0", "transfer")
-HANDSHAKE = ("wg", "show", "proton0", "latest-handshakes")
 SUPERVISOR = "protonvpn_container.supervisor"
 PROBE = ("curl",)
+BACKUP_PROBE = ("curl", "https://8.8.8.8/")
+BACKUP_OK = Result(0, "302")
 ECHO_IP = "205.147.16.74"
-PROBE_OK = Result(0, f"{ECHO_IP}\n")
+PROBE_OK = Result(0, f"ip={ECHO_IP}\n")
 BIND_FAILED = Result(45, "curl: (45) Couldn't bind to interface 'proton0' with errno 19: No such device\n")
 TIMED_OUT = Result(28, "curl: (28) Connection timed out after 5001 milliseconds\n")
 
@@ -116,7 +117,8 @@ class FakeTool:
         self.calls = []
 
     def __call__(self, *argv, timeout=10):
-        argv = PROBE if argv and argv[0] == "curl" else argv
+        if argv and argv[0] == "curl":
+            argv = BACKUP_PROBE if argv[-1] == BACKUP_PROBE[-1] else PROBE
         n = sum(1 for a in self.calls if a == argv)
         self.calls.append(argv)
         reply = self.responses.get(argv, Result(1, "not scripted\n"))
@@ -1502,11 +1504,6 @@ class LeaseTest(SupervisorCase):
 class HealthCase(SupervisorCase):
     """Operational health runs on its own worker: these tests step `health_tick()` as the others step `tick()`."""
 
-    def setUp(self):
-        super().setUp()
-        self.socket = self.enterContext(mock.patch("socket.socket"))
-        self.socket.return_value.__enter__.return_value.sendto.return_value = 1
-
     def probe_now(self, advance=0):
         self.clock.now += advance
         with redirect_stdout(self.out):
@@ -1549,11 +1546,17 @@ class HealthTest(HealthCase):
         self.assertNotIn(PROBE, self.tool.calls)  # the loop's state check never waits for the network
         self.probe_now()
         self.assertEqual((self.health(), self.docker_says_healthy()), ((True, "", 0.0), True))
+        self.assertNotIn(BACKUP_PROBE, self.tool.calls)
 
-    def test_probes_repeat_every_30_seconds_counted_from_the_end_of_the_last(self):
+    def test_probes_repeat_every_60_seconds_counted_from_the_end_of_the_last(self):
         self.make()
         self.tick()
-        for advance, calls in ((0, 1), (29, 1), (1, 2), (29, 2), (1, 3)):
+        def slow_probe(_):
+            self.clock.now += 5
+            return PROBE_OK
+
+        self.tool.responses[PROBE] = slow_probe
+        for advance, calls in ((0, 1), (59, 1), (1, 2), (59, 2), (1, 3)):
             self.probe_now(advance)
             self.assertEqual(self.tool.calls.count(PROBE), calls)
 
@@ -1564,12 +1567,11 @@ class HealthTest(HealthCase):
         self.probe_now()
         self.assertEqual((PROBE in self.tool.calls, self.health()), (False, (False, "", None)))
 
-    def test_failed_echo_with_live_handshake_leaves_connection_port_and_native_error_alone(self):
+    def test_failed_checks_leave_connection_port_and_native_error_alone_until_recovery(self):
         self.tool.responses[UDP] = self.tool.responses[TCP] = mapped(41404)
         self.make(environ={"PORT_FORWARDING": "on"})
         self.tick()
         self.tool.responses[PROBE] = BIND_FAILED
-        self.tool.responses[HANDSHAKE] = lambda n: Result(0, f"peer\t{100 + n}\n")
         self.probe_now()
         snap = self.sup.snapshot()
         reason = snap["health_error"]
@@ -1579,11 +1581,11 @@ class HealthTest(HealthCase):
         self.assertFalse(self.docker_says_healthy())
         self.tick(30)  # the state check still reads Connected and keeps the verdict: no reconnect is asked for
         self.assertEqual((self.sup.snapshot()["connected"], self.health()), (True, (False, reason, 30.0)))
-        for _ in range(7):
-            self.probe_now(30)
+        for _ in range(2):
+            self.probe_now(60)
             self.tick()
         self.tool.responses[PROBE] = PROBE_OK
-        self.probe_now(30)
+        self.probe_now(60)
         self.assertEqual((self.health(), self.docker_says_healthy()), ((True, "", 0.0), True))
         self.assertEqual((len(self.cli.argvs("connect")), self.cli.argvs("disconnect")), (1, []))
         self.assertEqual(len(self.health_lines()), 2)  # failure and recovery only
@@ -1591,11 +1593,11 @@ class HealthTest(HealthCase):
     def test_timeout_timing_does_not_turn_one_outage_into_repeated_log_events(self):
         self.make()
         self.tick()
-        first = Result(28, "curl: (28) Resolving timed out after 5000 milliseconds\n")
-        second = Result(28, "curl: (28) Resolving timed out after 5001 milliseconds\n")
+        first = Result(28, "curl: (28) Connection timed out after 5000 milliseconds\n")
+        second = Result(28, "curl: (28) Connection timed out after 5001 milliseconds\n")
         self.tool.responses[PROBE] = [first, second, first, BIND_FAILED, BIND_FAILED, PROBE_OK, PROBE_OK]
         for _ in range(7):
-            self.probe_now(30)
+            self.probe_now(60)
         self.assertEqual(len(self.health_lines()), 3)  # timeout, changed cause, recovery
         self.assertTrue(self.sup.snapshot()["tunnel_healthy"])
         self.assertTrue(self.docker_says_healthy())
@@ -1618,15 +1620,15 @@ class HealthTest(HealthCase):
         self.assertTrue(snap["health_error"])
         self.assertFalse(self.docker_says_healthy())
 
-    def test_a_pass_vouches_for_60_seconds_only(self):
+    def test_a_pass_stays_fresh_for_the_full_probe_interval_and_expires_at_90_seconds(self):
         self.make()
         self.tick()
         self.probe_now()
-        self.clock.now += 60
-        self.assertEqual((self.health(), self.docker_says_healthy()), ((True, "", 60.0), True))
+        self.clock.now += 90
+        self.assertEqual((self.health(), self.docker_says_healthy()), ((True, "", 90.0), True))
         self.clock.now += 1
         healthy, error, ago = self.health()
-        self.assertEqual((healthy, ago, self.sup.snapshot()["connected"], self.docker_says_healthy()), (False, 61.0, True, False))
+        self.assertEqual((healthy, ago, self.sup.snapshot()["connected"], self.docker_says_healthy()), (False, 91.0, True, False))
         self.assertTrue(error)
 
     def test_a_disconnect_request_revokes_a_fresh_pass_before_the_loop_does_anything(self):
@@ -1729,101 +1731,289 @@ class HealthTest(HealthCase):
         self.make()
         self.tick()
         self.probe_now()
-        self.probe_now(30)
+        self.probe_now(60)
         self.assertEqual(self.health(), (True, "", 0.0))
         self.assertEqual(self.out.getvalue().count("[health] cannot write"), 1)
         self.assertFalse(self.docker_says_healthy())
 
 
 class RecoveryTest(HealthCase):
-    def stuck(self, handshake=0, environ=None):
+    def stuck(self, environ=None):
         self.make(environ=environ)
         self.tick()
         self.tool.responses[PROBE] = TIMED_OUT
-        self.tool.responses[HANDSHAKE] = Result(0, f"peer\t{handshake}\n")
         self.probe_now()
 
     def queue_recovery(self):
-        for _ in range(6):
-            self.probe_now(30)
+        for _ in range(3):
+            self.probe_now(60)
 
-    def test_stale_or_zero_handshake_queues_once_after_180_seconds_and_keeps_credentials_and_target(self):
-        for handshake in (0, 123):
-            with self.subTest(handshake=handshake):
-                self.setUp()
-                self.stuck(handshake, {"COUNTRY": "Netherlands"})
-                original = self.cli.argvs("connect")[0]
-                self.probe_now(150)
-                self.probe_now(29)
-                self.tick()
-                self.assertEqual(len(self.cli.argvs("connect")), 1)
-                self.probe_now(1)
-                self.assertEqual(self.cli.argvs("disconnect"), [])  # worker only queues
-                self.tick()
-                self.assertEqual(self.cli.argvs("connect"), [original, original])
-                self.assertEqual(self.cli.argvs("disconnect"), [("disconnect",)])
-                self.assertEqual(self.cli.argvs("signin") + self.cli.argvs("signout"), [])
-                self.assertTrue(self.sup.snapshot()["connected"])
-                self.assertEqual(self.store.effective("COUNTRY"), "Netherlands")
-                self.tick()
-                self.assertEqual(len(self.cli.argvs("connect")), 2)
+    def test_two_failed_endpoints_queue_recovery_after_180_seconds_and_keep_credentials_and_target(self):
+        self.stuck({"COUNTRY": "Netherlands"})
+        original = self.cli.argvs("connect")[0]
+        self.probe_now(120)
+        self.probe_now(59)
+        self.tick()
+        self.assertEqual(len(self.cli.argvs("connect")), 1)
+        self.probe_now(1)
+        self.assertEqual(self.cli.argvs("disconnect"), [])  # worker only queues
+        self.tick()
+        self.assertEqual(self.cli.argvs("connect"), [original, original])
+        self.assertEqual(self.cli.argvs("disconnect"), [("disconnect",)])
+        self.assertEqual(self.cli.argvs("signin") + self.cli.argvs("signout"), [])
+        self.assertTrue(self.sup.snapshot()["connected"])
+        self.assertEqual(self.store.effective("COUNTRY"), "Netherlands")
+        self.tick()
+        self.assertEqual(len(self.cli.argvs("connect")), 2)
 
-    def test_ipify_dns_outage_with_advancing_handshake_never_reconnects(self):
-        self.stuck(123)
-        self.tool.responses[HANDSHAKE] = lambda n: Result(0, f"peer\t{123 + n}\n")
-        for _ in range(10):
-            self.probe_now(30)
-            self.tick()
+    def test_passing_backup_keeps_tunnel_healthy_and_cancels_recovery(self):
+        self.stuck()
+        self.queue_recovery()
+        self.tool.responses[BACKUP_PROBE] = BACKUP_OK
+        self.probe_now(60)
+        self.tick()
         self.assertEqual((len(self.cli.argvs("connect")), self.cli.argvs("disconnect")), (1, []))
-        self.assertFalse(self.sup.snapshot()["tunnel_healthy"])
+        self.assertEqual((self.health(), self.docker_says_healthy()), ((True, "", 0.0), True))
 
-    def test_successful_echo_or_advancing_handshake_cancels_queued_recovery(self):
-        for live_echo in (True, False):
-            with self.subTest(live_echo=live_echo):
-                self.setUp()
-                self.stuck()
-                self.queue_recovery()
-                if live_echo:
-                    self.tool.responses[PROBE] = PROBE_OK
-                else:
-                    self.tool.responses[HANDSHAKE] = Result(0, "peer\t1\n")
-                self.probe_now(30)
-                self.tick()
-                self.assertEqual((len(self.cli.argvs("connect")), self.cli.argvs("disconnect")), (1, []))
+    def test_repeated_short_lived_connections_switch_country_and_keep_p2p(self):
+        self.stuck({"COUNTRY": "DE", "FALLBACK_COUNTRY": "CH", "P2P": "true"})
+        self.queue_recovery()
+        self.tick()  # native connect succeeds but traffic still doesn't pass
+        self.probe_now()
+        self.queue_recovery()
+        self.tick()
+        self.assertEqual(self.cli.argvs("connect"), [
+            ("connect", "--country", "DE", "--p2p"),
+            ("connect", "--country", "DE", "--p2p"),
+            ("connect", "--country", "CH", "--p2p"),
+        ])
+        self.assertEqual(self.store.effective("COUNTRY"), "DE")
 
-    def test_unknown_wireguard_or_failed_stimulus_does_not_accumulate_dead_evidence(self):
-        for result, stimulus_ok in ((Result(124, "timeout"), True), (Result(0, ""), True),
-                                     (Result(0, "malformed"), True), (Result(0, "peer\t0\n"), False)):
-            with self.subTest(result=result, stimulus_ok=stimulus_ok):
+    def test_repeated_connect_errors_switch_to_backup_and_keep_normal_backoff(self):
+        self.cli.connect_rc = 1
+        self.make(environ={"COUNTRY": "DE", "FALLBACK_COUNTRY": "CH"})
+        self.tick()
+        self.tick(30)
+        self.tick(60)
+        self.assertEqual(self.cli.argvs("connect"), [
+            ("connect", "--country", "DE"),
+            ("connect", "--country", "DE"),
+            ("connect", "--country", "CH"),
+        ])
+
+    def test_country_order_rotates_and_wraps_with_the_same_p2p_filter(self):
+        self.cli.connect_rc = 1
+        self.make(environ={"COUNTRIES": "de, CH, nl, DE", "SERVER": "US#1", "CITY": "Miami", "P2P": "true"})
+        for advance in (0, 30, 60, 120, 300, 300, 300):
+            self.tick(advance)
+        self.assertEqual(self.cli.argvs("connect"), [
+            ("connect", "--country", country, "--p2p") for country in ("DE", "DE", "CH", "CH", "NL", "NL", "DE")
+        ])
+
+    def test_editing_country_order_uses_the_new_order_on_the_next_connection(self):
+        self.make()
+        self.store.save("COUNTRIES", "DE, CH, NL")
+        self.tick()
+        self.assertTrue(self.sup.apply_setting("COUNTRIES", "NL, CH, DE")[0])
+        self.assertEqual(self.cli.argvs("disconnect"), [])
+        self.cli.connected = False
+        self.tick(30)
+        self.assertEqual(self.cli.argvs("connect"), [("connect", "--country", "DE"), ("connect", "--country", "NL")])
+
+    def test_editing_country_order_counts_a_subsequent_drop_on_the_same_first_country(self):
+        self.make(file={"COUNTRIES": "DE, CH"})
+        self.tick()
+        self.assertTrue(self.apply("COUNTRIES", "DE, NL")[0])
+        self.cli.connected = False
+        self.cli.connect_rc = 1
+        self.tick(30)
+        self.tick(30)
+        self.assertEqual(self.cli.argvs("connect"), [("connect", "--country", country) for country in ("DE", "DE", "NL")])
+
+    def test_editing_country_order_retries_immediately_during_backoff(self):
+        for recovering in (False, True):
+            with self.subTest(recovering=recovering):
                 self.setUp()
-                self.stuck()
-                self.tool.responses[HANDSHAKE] = result
-                self.socket.return_value.__enter__.return_value.sendto.side_effect = None if stimulus_ok else OSError("no route")
-                self.probe_now(180)
+                self.make(file={"COUNTRIES": "DE, CH"})
+                if recovering:
+                    self.tick()
+                    self.tool.responses[PROBE] = TIMED_OUT
+                    self.probe_now()
+                    self.queue_recovery()
+                self.cli.connect_rc = 1
                 self.tick()
-                self.assertEqual(self.cli.argvs("disconnect"), [])
-                self.tool.responses[HANDSHAKE] = Result(0, "peer\t0\n")
-                self.socket.return_value.__enter__.return_value.sendto.side_effect = None
-                self.probe_now(30)
+                attempts = len(self.cli.argvs("connect"))
+                self.assertTrue(self.apply("COUNTRIES", "NL, CH")[0])
                 self.tick()
-                self.assertEqual(self.cli.argvs("disconnect"), [])
+                self.assertEqual(len(self.cli.argvs("connect")), attempts + 1)
+                self.assertEqual(self.cli.argvs("connect")[-1], ("connect", "--country", "NL"))
+
+    def test_invalid_country_order_does_not_connect_outside_the_list(self):
+        self.make(environ={"COUNTRIES": "DE, --random"})
+        self.tick()
+        self.assertEqual(self.cli.argvs("connect"), [])
+        self.assertIn("COUNTRIES", self.sup.snapshot()["last_error"])
+
+    def test_stable_backup_forgives_prior_failures_without_switching_back(self):
+        for minutes, next_country in ((4, "DE"), (5, "CH")):
+            with self.subTest(minutes=minutes):
+                self.setUp()
+                self.cli.connect_rc = 1
+                self.make(environ={"COUNTRY": "DE", "FALLBACK_COUNTRY": "CH"})
+                self.tick()
+                self.tick(30)
+                self.tick(60)  # first Swiss attempt also fails
+                self.cli.connect_rc = 0
+                self.tick(120)
+                self.probe_now()
+                for _ in range(minutes):
+                    self.probe_now(60)
+                    self.tick()
+                self.cli.connected = False
+                self.tick(30)
+                self.assertEqual(self.cli.argvs("connect")[-2:], [
+                    ("connect", "--country", "CH"), ("connect", "--country", next_country),
+                ])
+
+    def test_failed_manual_country_change_does_not_skip_the_restored_primary(self):
+        self.make(environ={"FALLBACK_COUNTRY": "CH"})
+        self.store.save("COUNTRY", "DE")
+        self.tick()
+        self.cli.connect_rc = 1
+        self.assertFalse(self.sup.apply_setting("COUNTRY", "FR")[0])
+        self.tick(30)
+        self.assertEqual(self.cli.argvs("connect")[-2:], [("connect", "--country", "FR"), ("connect", "--country", "DE")])
+
+    def test_editing_the_backup_preserves_the_active_tunnels_target(self):
+        self.make(environ={"COUNTRY": "DE"})
+        self.store.save("FALLBACK_COUNTRY", "CH")
+        self.cli.connect_rc = 1
+        self.tick()
+        self.tick(30)
+        self.cli.connect_rc = 0
+        self.tick(60)
+        self.assertTrue(self.sup.apply_setting("FALLBACK_COUNTRY", "GB")[0])
+        self.assertEqual(self.cli.argvs("connect")[-1], ("connect", "--country", "CH"))
+        self.cli.connected = False
+        self.cli.connect_rc = 1
+        self.tick(30)
+        self.tick(30)
+        self.assertEqual(self.cli.argvs("connect")[-2:], [("connect", "--country", "GB")] * 2)
+
+    def test_disabling_and_reenabling_failover_requires_new_primary_failures(self):
+        self.make(environ={"COUNTRY": "DE"})
+        self.store.save("FALLBACK_COUNTRY", "CH")
+        self.cli.connect_rc = 1
+        self.tick()
+        self.tick(30)
+        self.cli.connect_rc = 0
+        self.tick(60)
+        self.assertTrue(self.sup.apply_setting("FALLBACK_COUNTRY", "")[0])
+        self.assertTrue(self.sup.apply_setting("FALLBACK_COUNTRY", "GB")[0])
+        self.cli.connected = False
+        self.cli.connect_rc = 1
+        self.tick(30)
+        self.tick(30)
+        self.tick(60)
+        self.assertEqual(self.cli.argvs("connect")[-3:], [
+            ("connect", "--country", "DE"),
+            ("connect", "--country", "DE"),
+            ("connect", "--country", "GB"),
+        ])
+
+    def test_a_late_connect_failure_is_not_counted_against_the_new_target(self):
+        self.cli.connect_rc = 1
+        self.make(environ={"COUNTRY": "DE", "FALLBACK_COUNTRY": "CH"})
+        self.tick()
+        self.tick(30)
+        self.cli.during[("connect", "--country", "CH")] = self.sup.request_connect
+        self.tick(60)
+        self.tick(120)
+        self.tick(300)
+        self.assertEqual(self.cli.argvs("connect")[-2:], [("connect", "--country", "DE")] * 2)
+
+    def test_a_connect_reset_excludes_a_late_failure_on_the_same_target(self):
+        primary = ("connect", "--country", "DE")
+        backup = ("connect", "--country", "CH")
+        self.cli.connect_rc = 1
+        self.make(environ={"COUNTRY": "DE", "FALLBACK_COUNTRY": "CH"})
+        self.cli.during[primary] = self.sup.request_connect
+        self.tick()
+        del self.cli.during[primary]
+        self.tick(30)
+        self.tick(60)
+        self.tick(120)
+        self.assertEqual(self.cli.argvs("connect"), [primary, primary, primary, backup])
+
+    def test_an_adopted_tunnel_does_not_inherit_the_previous_tunnels_target(self):
+        primary = ("connect", "--country", "DE")
+        self.make(environ={"COUNTRY": "DE", "FALLBACK_COUNTRY": "CH"})
+        self.tick()
+        # A failed state check makes continuity with the managed tunnel unknown.
+        self.cli.responses[("status",)] = Result(1, "NetworkManager unavailable")
+        self.tick(30)
+        del self.cli.responses[("status",)]
+        self.cli.connected = False
+        self.cli.connect_rc = 1
+        self.tick(30)  # first failed connect on the primary
+        self.cli.connected = True  # operator connects directly while the supervisor waits
+        self.tick(30)
+        self.assertEqual(self.cli.argvs("connect"), [primary, primary])
+        self.cli.connected = False
+        self.tick(30)
+        self.assertEqual(self.cli.argvs("connect"), [primary, primary, primary])
+
+    def test_an_operator_switch_between_polls_does_not_count_against_the_previous_country(self):
+        primary = ("connect", "--country", "DE")
+        for missing_server in (False, True):
+            with self.subTest(missing_server=missing_server):
+                self.setUp()
+                self.make(environ={"COUNTRIES": "DE, CH"})
+                self.cli.responses[("status",)] = [
+                    Result(0, "Status: Disconnected\n"), Result(0, STATUS_UP.replace("NL#914", "DE#12")),
+                ]
+                self.tick()
+                if missing_server:
+                    self.cli.responses[("status",)] = Result(0, "Status: Connected\nProtocol: wireguard\n")
+                    self.tick(30)
+                self.cli.responses[("status",)] = Result(0, STATUS_UP.replace("NL#914", "CH#12"))
+                self.tick(30)
+                del self.cli.responses[("status",)]
+                self.cli.connected = False
+                self.cli.connect_rc = 1
+                self.tick(30)
+                self.tick(30)
+                self.assertEqual(self.cli.argvs("connect"), [primary, primary, primary])
+
+    def test_a_late_success_keeps_the_tunnel_and_preserves_a_new_connect_request(self):
+        self.cli.connect_rc = 1
+        self.make(environ={"COUNTRIES": "DE, CH"})
+        self.tick()
+        self.tick(30)
+        self.cli.connect_rc = 0
+        self.cli.during[("connect", "--country", "CH")] = self.sup.request_connect
+        self.tick(60)
+        self.assertTrue(self.sup.snapshot()["connected"])
+        self.cli.connected = False
+        self.tick(30)
+        self.assertEqual(self.cli.argvs("connect")[-2:], [("connect", "--country", "CH"), ("connect", "--country", "DE")])
 
     def test_new_generation_and_successful_echo_restart_the_evidence_grace(self):
         for new_connection in (True, False):
             with self.subTest(new_connection=new_connection):
                 self.setUp()
                 self.stuck()
-                self.probe_now(150)
+                self.probe_now(120)
                 if new_connection:
                     self.cli.connected = False
                     self.tick()
                 else:
                     self.tool.responses[PROBE] = PROBE_OK
-                    self.probe_now(30)
+                    self.probe_now(60)
                     self.tool.responses[PROBE] = TIMED_OUT
                 expected = len(self.cli.argvs("connect"))
-                self.probe_now(30)
-                self.probe_now(150)
+                self.probe_now(60)
+                self.probe_now(120)
                 self.tick()
                 self.assertEqual(len(self.cli.argvs("connect")), expected)
 
@@ -1924,12 +2114,12 @@ class RecoveryTest(HealthCase):
         self.assertFalse(self.sup.snapshot()["connected"])
         self.assertEqual(len(self.cli.argvs("disconnect")), 2)
 
-    def test_late_handshake_result_cannot_recover_a_replacement_connection(self):
+    def test_late_backup_result_cannot_recover_a_replacement_connection(self):
         self.stuck()
-        self.probe_now(150)
-        gate = Gate(Result(0, "peer\t0\n"))
-        self.tool.responses[HANDSHAKE] = gate
-        self.clock.now += 30
+        self.probe_now(120)
+        gate = Gate(TIMED_OUT)
+        self.tool.responses[BACKUP_PROBE] = gate
+        self.clock.now += 60
         worker = threading.Thread(target=self.sup.health_tick)
         worker.start()
         self.addCleanup(worker.join, 5)
@@ -1938,21 +2128,22 @@ class RecoveryTest(HealthCase):
         self.cli.connected = False
         self.tick()
         self.finish(gate, worker)
+        self.assertEqual(self.health(), (None, "", None))
         self.tick()
         self.assertEqual((len(self.cli.argvs("connect")), self.cli.argvs("disconnect")), (2, []))
 
-    def test_slow_handshake_observation_blocks_neither_cli_nor_port_renewal(self):
+    def test_slow_backup_probe_blocks_neither_cli_nor_port_renewal(self):
         self.tool.responses[UDP] = self.tool.responses[TCP] = mapped(41404)
         self.stuck(environ={"PORT_FORWARDING": "on"})
-        gate = Gate(Result(0, "peer\t0\n"))
-        self.tool.responses[HANDSHAKE] = gate
-        self.clock.now += 30
+        gate = Gate(TIMED_OUT)
+        self.tool.responses[BACKUP_PROBE] = gate
+        self.clock.now += 60
         worker = threading.Thread(target=self.sup.health_tick)
         worker.start()
         self.addCleanup(worker.join, 5)
         self.addCleanup(gate.release.set)
         self.assertTrue(gate.started.wait(5))
-        self.tick(15)
+        self.tick()
         self.assertEqual(self.tool.calls.count(UDP), 2)
         self.assertEqual(self.sup.snapshot()["forwarded_port"], 41404)
         self.finish(gate, worker)
@@ -1983,7 +2174,7 @@ class ExitIpTest(HealthCase):
         self.make()
         self.tick()
         self.probe_now()
-        self.probe_now(30)
+        self.probe_now(60)
         self.assertEqual(self.exit_ip(), "205.147.16.78")
 
     def test_a_failed_probe_finds_no_exit_ip_and_a_later_one_does(self):
@@ -1991,7 +2182,7 @@ class ExitIpTest(HealthCase):
         self.tick()
         self.tool.responses[PROBE] = [BIND_FAILED, TIMED_OUT, PROBE_OK]
         for expected in ("", "", self.IP):
-            self.probe_now(30)
+            self.probe_now(60)
             snap = self.sup.snapshot()
             self.assertEqual((snap["connected"], snap["last_error"], snap["exit_ip"]), (True, "", expected))
 
@@ -2007,7 +2198,7 @@ class ExitIpTest(HealthCase):
         self.cli.connected = True  # one made by hand while we back off
         self.tick(30)
         self.assertEqual(self.exit_ip(), "")
-        self.tool.responses[PROBE] = Result(0, "205.147.16.99\n")
+        self.tool.responses[PROBE] = Result(0, "ip=205.147.16.99\n")
         self.probe_now()
         self.assertEqual(self.exit_ip(), "205.147.16.99")
 
@@ -2313,7 +2504,7 @@ class CountersTest(HealthCase):
         self.sup._drop_connection()  # what each later state check of the down tunnel does
         self.probe_now()
         self.assertEqual(self.counters()["health_check_failures_total"], 1)
-        self.probe_now(20)
+        self.probe_now(50)
         self.assertEqual(self.counters()["health_check_failures_total"], 2)
 
     def test_probes_during_a_failed_user_disconnect_are_not_counted(self):
@@ -2323,10 +2514,10 @@ class CountersTest(HealthCase):
         self.sup.request_disconnect()
         self.tick(1)
         self.assertTrue(self.sup.snapshot()["connected"])  # still up, but no longer wanted
-        self.probe_now(30)
+        self.probe_now(60)
         self.assertEqual(self.counters()["health_checks_total"], 0)
 
-    def test_a_wanted_tunnel_that_is_down_counts_as_failed_checks_every_30_seconds(self):
+    def test_a_wanted_tunnel_that_is_down_counts_as_failed_checks_every_60_seconds(self):
         def checks():
             return self.counters()["health_checks_total"], self.counters()["health_check_failures_total"]
 
@@ -2335,18 +2526,18 @@ class CountersTest(HealthCase):
         self.probe_now()
         self.assertEqual(checks(), (1, 0))
         self.tool.responses[PROBE] = TIMED_OUT
-        self.probe_now(30)
+        self.probe_now(60)
         self.assertEqual(checks(), (2, 1))
         self.cli.connected = False
         self.cli.connect_rc = 1
         self.tick(30)  # the reconnect fails: no tunnel, so no probe
         calls = self.tool.calls.count(PROBE)
-        for advance, expected in ((0, (3, 2)), (10, (3, 2)), (20, (4, 3))):
+        for advance, expected in ((0, (3, 2)), (10, (3, 2)), (50, (4, 3))):
             self.probe_now(advance)
             self.assertEqual(checks(), expected)
         self.assertEqual(self.tool.calls.count(PROBE), calls)
         self.sup.request_disconnect()  # an intentional disconnect is not downtime
-        self.probe_now(30)
+        self.probe_now(60)
         self.assertEqual(checks(), (4, 3))
 
     def test_nothing_is_counted_while_signed_out(self):
@@ -2354,17 +2545,16 @@ class CountersTest(HealthCase):
         self.make()
         self.tick()
         self.probe_now()
-        self.probe_now(30)
+        self.probe_now(60)
         self.assertEqual((self.counters()["health_checks_total"], self.counters()["health_check_failures_total"]), (0, 0))
 
     def test_each_stalled_tunnel_recovery_is_counted(self):
         self.make()
         self.tick()
         self.tool.responses[PROBE] = TIMED_OUT
-        self.tool.responses[HANDSHAKE] = Result(0, "peer\t0\n")
         self.probe_now()
-        self.probe_now(150)
-        self.probe_now(30)
+        self.probe_now(120)
+        self.probe_now(60)
         self.assertEqual(self.counters()["recovery_attempts_total"], 0)
         self.tick()
         self.assertEqual(self.counters()["recovery_attempts_total"], 1)

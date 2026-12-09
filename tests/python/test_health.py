@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 from protonvpn_container import health
 from protonvpn_container.cli import Result, run_tool
-from protonvpn_container.health import ProbeError, is_healthy, probe, write_health
+from protonvpn_container.health import ProbeError, is_healthy, probe, probe_tunnel, write_health
 
 
 
@@ -20,15 +20,17 @@ def answering(rc, out):
 
 
 class ProbeTest(unittest.TestCase):
-    def test_a_public_ipv4_literal_is_the_answer(self):
-        tool = answering(0, "205.147.16.74\n")
+    def test_the_trace_ip_field_is_the_answer(self):
+        tool = mock.Mock(return_value=Result(0, "h=1.1.1.1\nip=205.147.16.74\ncolo=AMS\n"))
         self.assertEqual(probe(tool), "205.147.16.74")
+        self.assertEqual(tool.call_args.args[-1], "https://1.1.1.1/cdn-cgi/trace")
 
-    def test_anything_but_a_public_ipv4_literal_is_rejected_without_echoing_it(self):
+    def test_missing_duplicate_or_invalid_trace_ip_is_rejected_without_echoing_it(self):
         for body in (
-            "", "<html>502</html>", "node-nl-307.protonvpn.net", "205.147.16.74/24", '{"IP":"205.147.16.74"}',
-            "2a02:6ea0:c041:6653::23", "205.147.16.74%eth0", "205.147.16.74\n205.147.16.75", "01.2.3.4",
-            "0.0.0.0", "127.0.0.1", "10.2.0.2", "100.64.0.1", "169.254.1.1", "192.168.1.1", "224.0.0.1", "255.255.255.255",
+            "", "<html>502</html>", "205.147.16.74", "ip=205.147.16.74\nip=205.147.16.75",
+            "ip=", "ip=node-nl-307.protonvpn.net", "ip=205.147.16.74/24", "ip=2a02:6ea0:c041:6653::23",
+            "ip=205.147.16.74%eth0", "ip=01.2.3.4", "ip=0.0.0.0", "ip=127.0.0.1", "ip=10.2.0.2",
+            "ip=100.64.0.1", "ip=169.254.1.1", "ip=192.168.1.1", "ip=224.0.0.1", "ip=255.255.255.255",
         ):
             with self.subTest(body=body), self.assertRaises(ProbeError) as raised:
                 probe(answering(0, body))
@@ -38,7 +40,7 @@ class ProbeTest(unittest.TestCase):
     def test_a_failed_transport_never_counts_as_a_pass_even_with_an_ip_in_its_output(self):
         for rc in (7, 22, 28, 45, 124, 127):
             with self.subTest(rc=rc), self.assertRaises(ProbeError) as raised:
-                probe(answering(rc, "205.147.16.74\n"))
+                probe(answering(rc, "ip=205.147.16.74\n"))
             self.assertTrue(str(raised.exception))
 
     def test_a_long_failure_is_cut_to_a_short_reason(self):
@@ -46,34 +48,19 @@ class ProbeTest(unittest.TestCase):
             probe(answering(1, "curl: (1) " + "x" * 5000))
         self.assertLessEqual(len(str(raised.exception)), health.REASON_MAX)
 
-class HandshakeTest(unittest.TestCase):
-    def test_stimulus_is_bounded_bound_to_tunnel_and_independent_of_dns(self):
-        tool = mock.Mock()
-        with mock.patch.object(health.socket, "socket") as socket:
-            udp = socket.return_value.__enter__.return_value
-            udp.sendto.return_value = 1
-            tool.return_value = Result(0, "peer\t123\n")
-            self.assertEqual(health.active_handshake(tool), ("peer", 123))
-            udp.settimeout.assert_called_once_with(1)
-            udp.setsockopt.assert_called_once_with(health.socket.SOL_SOCKET, health.socket.SO_BINDTODEVICE, b"proton0\0")
-            udp.sendto.assert_called_once_with(b"\0", ("10.2.0.1", 9))
-            tool.assert_called_once_with("wg", "show", "proton0", "latest-handshakes", timeout=2)
+class BackupProbeTest(unittest.TestCase):
+    def test_backup_accepts_an_https_response_through_the_tunnel(self):
+        tool = mock.Mock(side_effect=[Result(28, "timeout"), Result(0, "302")])
+        self.assertEqual(probe_tunnel(tool), "")
+        args = tool.call_args.args
+        self.assertIn("if!proton0", args)
+        self.assertIn("--head", args)
+        self.assertEqual(args[-1], "https://8.8.8.8/")
 
-    def test_missing_malformed_failed_or_timed_out_handshakes_are_unknown(self):
-        with mock.patch.object(health.socket, "socket") as socket:
-            socket.return_value.__enter__.return_value.sendto.return_value = 1
-            for rc, body in ((0, ""), (0, "peer"), (0, "peer\t-1"), (0, "peer\tnan"),
-                             (0, "peer\t1\nother\t2"), (1, "peer\t123"), (124, "timed out")):
-                with self.subTest(rc=rc, body=body):
-                    self.assertIsNone(health.active_handshake(answering(rc, body)))
-            self.assertEqual(health.active_handshake(answering(0, "peer\t0\n")), ("peer", 0))
-
-    def test_failed_stimulus_does_not_trust_even_a_valid_handshake(self):
-        with mock.patch.object(health.socket, "socket") as socket:
-            socket.return_value.__enter__.return_value.sendto.side_effect = OSError("no route")
-            tool = mock.Mock(return_value=Result(0, "peer\t123\n"))
-            self.assertIsNone(health.active_handshake(tool))
-            tool.assert_not_called()
+    def test_failed_transport_at_both_services_reports_both_errors(self):
+        tool = mock.Mock(side_effect=[Result(28, "timeout"), Result(28, "curl: (28) Connection timed out after 5001 milliseconds\n000")])
+        with self.assertRaisesRegex(ProbeError, r"Cloudflare: timeout; Google: curl: \(28\) Connection timed out$"):
+            probe_tunnel(tool)
 
 
 class Echo(http.server.BaseHTTPRequestHandler):
@@ -116,9 +103,9 @@ class HealthFileTest(unittest.TestCase):
         with open(self.path, "w", encoding="utf-8") as f:
             f.write(text)
 
-    def test_a_fresh_pass_is_healthy_for_60_seconds_and_no_longer(self):
+    def test_a_fresh_pass_is_healthy_for_90_seconds_and_no_longer(self):
         write_health(self.path, True, 100.0)
-        for now, expected in ((100.0, True), (160.0, True), (160.5, False), (1e6, False)):
+        for now, expected in ((100.0, True), (190.0, True), (190.5, False), (1e6, False)):
             self.assertIs(is_healthy(self.path, lambda: now), expected, now)
 
     def test_a_failing_verdict_is_never_healthy(self):
