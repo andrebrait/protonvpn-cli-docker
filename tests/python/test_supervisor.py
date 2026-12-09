@@ -1837,8 +1837,10 @@ class RecoveryTest(HealthCase):
         self.assertTrue(self.sup.apply_setting("FALLBACK_COUNTRY", "GB")[0])
         self.assertEqual(self.cli.argvs("connect")[-1], ("connect", "--country", "CH"))
         self.cli.connected = False
+        self.cli.connect_rc = 1
         self.tick(30)
-        self.assertEqual(self.cli.argvs("connect")[-1], ("connect", "--country", "GB"))
+        self.tick(30)
+        self.assertEqual(self.cli.argvs("connect")[-2:], [("connect", "--country", "GB")] * 2)
 
     def test_a_late_connect_failure_is_not_counted_against_the_new_target(self):
         self.cli.connect_rc = 1
@@ -1850,6 +1852,18 @@ class RecoveryTest(HealthCase):
         self.tick(120)
         self.tick(300)
         self.assertEqual(self.cli.argvs("connect")[-2:], [("connect", "--country", "DE")] * 2)
+
+    def test_a_late_successful_backup_connect_still_counts_as_a_backup_tunnel(self):
+        self.cli.connect_rc = 1
+        self.make(environ={"COUNTRY": "DE", "FALLBACK_COUNTRY": "CH"})
+        self.tick()
+        self.tick(30)
+        self.cli.connect_rc = 0
+        self.cli.during[("connect", "--country", "CH")] = self.sup.request_connect
+        self.tick(60)
+        self.cli.connected = False
+        self.tick(30)
+        self.assertEqual(self.cli.argvs("connect")[-2:], [("connect", "--country", "CH")] * 2)
 
     def test_new_generation_and_successful_echo_restart_the_evidence_grace(self):
         for new_connection in (True, False):

@@ -140,6 +140,7 @@ class Supervisor:
         self._failed_since: float | None = None
         self._healthy_since: float | None = None
         self._using_fallback = False
+        self._connected_fallback_country = ""
         self._target_failures = 0
         self._recovery_gen: int | None = None
         self._recovery_retry_at: float | None = None
@@ -390,7 +391,7 @@ class Supervisor:
         with self._lock:
             action = decide(bool(account), st.connected, self._user_disconnected)  # read intent after the CLI calls
             if self._was_connected and action == "connect":
-                self._target_failed()
+                self._target_failed(connected=True)
         hold = bool(pending) and self._unapplied_checks < SETTINGS_RETRIES
         if action == "connect" and hold:
             log(
@@ -435,7 +436,7 @@ class Supervisor:
                 self._recovery_gen = None
                 return False
             else:
-                self._target_failed()
+                self._target_failed(connected=True)
             self._recovery_retry_at = float("inf")  # requests can cancel while bounded CLI calls are running
             self._counters["recovery_attempts_total"] += 1
         self._drop_connection(recovering=True)
@@ -512,9 +513,12 @@ class Supervisor:
             return False
         return True
 
-    def _target_failed(self) -> None:
+    def _target_failed(self, *, connected: bool = False) -> None:
         """Count a failure on the current target while holding _lock."""
-        if not self._store.effective("FALLBACK_COUNTRY"):
+        backup = self._store.effective("FALLBACK_COUNTRY")
+        if not backup:
+            return
+        if connected and self._connected_fallback_country != (backup if self._using_fallback else ""):
             return
         self._target_failures += 1
         if self._target_failures >= FAILOVER_AFTER:
@@ -556,6 +560,8 @@ class Supervisor:
                 self._last_error = "" if ok else (res.out.strip() or f"connect failed (exit code {res.rc})")
                 if ok:
                     self._exit_ip, self._check_error = parse_exit_ip(res.out), ""
+                    self._connected_fallback_country = country
+                    self._using_fallback = bool(country)
                 elif count_failure:
                     self._target_failed()
         if canceled:  # stop or the user's disconnect may have preceded this late connect
@@ -679,6 +685,7 @@ class Supervisor:
         with self._lock:
             self._settings_errors = {}
             self._using_fallback = False
+            self._connected_fallback_country = ""
             self._target_failures = 0
 
     def _wanted(self) -> list[tuple[str, list[str]]]:
