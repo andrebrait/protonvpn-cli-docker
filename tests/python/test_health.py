@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 from protonvpn_container import health
 from protonvpn_container.cli import Result, run_tool
-from protonvpn_container.health import ProbeError, is_healthy, probe, probe_backup, write_health
+from protonvpn_container.health import ProbeError, is_healthy, probe, probe_tunnel, write_health
 
 
 
@@ -49,18 +49,17 @@ class ProbeTest(unittest.TestCase):
         self.assertLessEqual(len(str(raised.exception)), health.REASON_MAX)
 
 class BackupProbeTest(unittest.TestCase):
-    def test_backup_accepts_a_dns_answer_over_tunnel_bound_https(self):
-        tool = mock.Mock(return_value=Result(0, '{"Status":0,"Answer":[{"type":1,"data":"104.18.27.120"}]}'))
-        probe_backup(tool)
+    def test_backup_accepts_an_https_response_through_the_tunnel(self):
+        tool = mock.Mock(side_effect=[Result(28, "timeout"), Result(0, "<html>Google Public DNS</html>")])
+        self.assertEqual(probe_tunnel(tool), "")
         args = tool.call_args.args
         self.assertIn("if!proton0", args)
-        self.assertEqual(args[-1], "https://8.8.8.8/resolve?name=example.com&type=A")
+        self.assertEqual(args[-1], "https://8.8.8.8/")
 
-    def test_backup_rejects_bad_transport_or_missing_dns_answers(self):
-        for rc, body in ((22, '{"Status":0,"Answer":[{"type":1,"data":"104.18.27.120"}]}'),
-                         (0, "<html>error</html>"), (0, '{"Status":2}'), (0, '{"Status":0,"Answer":[]}')):
-            with self.subTest(rc=rc, body=body), self.assertRaises(ProbeError):
-                probe_backup(answering(rc, body))
+    def test_failed_transport_at_both_services_reports_both_errors(self):
+        tool = mock.Mock(side_effect=[Result(28, "timeout"), Result(22, "HTTP error")])
+        with self.assertRaisesRegex(ProbeError, "Cloudflare: timeout; Google: HTTP error"):
+            probe_tunnel(tool)
 
 
 class Echo(http.server.BaseHTTPRequestHandler):

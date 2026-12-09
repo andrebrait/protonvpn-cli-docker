@@ -21,8 +21,8 @@ TCP = ("natpmpc", "-a", "1", "0", "tcp", "60", "-g", "10.2.0.1")
 WG = ("wg", "show", "proton0", "transfer")
 SUPERVISOR = "protonvpn_container.supervisor"
 PROBE = ("curl",)
-BACKUP_PROBE = ("curl", "https://8.8.8.8/resolve?name=example.com&type=A")
-BACKUP_OK = Result(0, '{"Status":0,"Answer":[{"type":1,"data":"104.18.27.120"}]}')
+BACKUP_PROBE = ("curl", "https://8.8.8.8/")
+BACKUP_OK = Result(0, "<html>Google Public DNS</html>")
 ECHO_IP = "205.147.16.74"
 PROBE_OK = Result(0, f"ip={ECHO_IP}\n")
 BIND_FAILED = Result(45, "curl: (45) Couldn't bind to interface 'proton0' with errno 19: No such device\n")
@@ -1551,6 +1551,11 @@ class HealthTest(HealthCase):
     def test_probes_repeat_every_60_seconds_counted_from_the_end_of_the_last(self):
         self.make()
         self.tick()
+        def slow_probe(_):
+            self.clock.now += 5
+            return PROBE_OK
+
+        self.tool.responses[PROBE] = slow_probe
         for advance, calls in ((0, 1), (59, 1), (1, 2), (59, 2), (1, 3)):
             self.probe_now(advance)
             self.assertEqual(self.tool.calls.count(PROBE), calls)
@@ -1812,6 +1817,40 @@ class RecoveryTest(HealthCase):
         self.tick(30)
         self.assertEqual(self.cli.argvs("connect")[-2:], [("connect", "--country", "CH")] * 2)
 
+    def test_failed_manual_country_change_does_not_skip_the_restored_primary(self):
+        self.make(environ={"FALLBACK_COUNTRY": "CH"})
+        self.store.save("COUNTRY", "DE")
+        self.tick()
+        self.cli.connect_rc = 1
+        self.assertFalse(self.sup.apply_setting("COUNTRY", "FR")[0])
+        self.tick(30)
+        self.assertEqual(self.cli.argvs("connect")[-2:], [("connect", "--country", "FR"), ("connect", "--country", "DE")])
+
+    def test_editing_the_backup_preserves_the_active_tunnels_target(self):
+        self.make(environ={"COUNTRY": "DE"})
+        self.store.save("FALLBACK_COUNTRY", "CH")
+        self.cli.connect_rc = 1
+        self.tick()
+        self.tick(30)
+        self.cli.connect_rc = 0
+        self.tick(60)
+        self.assertTrue(self.sup.apply_setting("FALLBACK_COUNTRY", "GB")[0])
+        self.assertEqual(self.cli.argvs("connect")[-1], ("connect", "--country", "CH"))
+        self.cli.connected = False
+        self.tick(30)
+        self.assertEqual(self.cli.argvs("connect")[-1], ("connect", "--country", "GB"))
+
+    def test_a_late_connect_failure_is_not_counted_against_the_new_target(self):
+        self.cli.connect_rc = 1
+        self.make(environ={"COUNTRY": "DE", "FALLBACK_COUNTRY": "CH"})
+        self.tick()
+        self.tick(30)
+        self.cli.during[("connect", "--country", "CH")] = self.sup.request_connect
+        self.tick(60)
+        self.tick(120)
+        self.tick(300)
+        self.assertEqual(self.cli.argvs("connect")[-2:], [("connect", "--country", "DE")] * 2)
+
     def test_new_generation_and_successful_echo_restart_the_evidence_grace(self):
         for new_connection in (True, False):
             with self.subTest(new_connection=new_connection):
@@ -1942,6 +1981,7 @@ class RecoveryTest(HealthCase):
         self.cli.connected = False
         self.tick()
         self.finish(gate, worker)
+        self.assertEqual(self.health(), (None, "", None))
         self.tick()
         self.assertEqual((len(self.cli.argvs("connect")), self.cli.argvs("disconnect")), (2, []))
 

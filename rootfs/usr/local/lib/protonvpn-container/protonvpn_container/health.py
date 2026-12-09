@@ -12,7 +12,7 @@ import time
 TUNNEL = "proton0"
 # An IPv4 HTTPS echo, asked only through the tunnel interface. It is not Proton's API: that refuses requests from VPN exits.
 PROBE_URL = "https://1.1.1.1/cdn-cgi/trace"
-BACKUP_URL = "https://8.8.8.8/resolve?name=example.com&type=A"
+BACKUP_URL = "https://8.8.8.8/"
 PROBE_MAX_TIME = 5  # curl's own limit on the whole request
 PROBE_TIMEOUT = 6  # the subprocess's: a second more, for curl to report its failure
 PROBE_MAX_BYTES = 1024
@@ -50,14 +50,16 @@ def probe(tool, url: str = PROBE_URL) -> str:
     return str(ip)
 
 
-def probe_backup(tool) -> None:
-    """Confirm IPv4 HTTPS reachability on another network without using the local resolver."""
+def probe_tunnel(tool) -> str:
+    """Return the exit IP, or an empty string when only the independent HTTPS check passed."""
     try:
-        response = json.loads(_fetch(tool, BACKUP_URL))
-    except json.JSONDecodeError:
-        response = None
-    if not isinstance(response, dict) or response.get("Status") != 0 or not response.get("Answer"):
-        raise ProbeError("the backup check did not return a DNS answer")
+        return probe(tool)
+    except ProbeError as primary_error:
+        try:
+            _fetch(tool, BACKUP_URL)
+        except ProbeError as backup_error:
+            raise ProbeError(f"Cloudflare: {primary_error!s:.70}; Google: {backup_error!s:.70}") from backup_error
+    return ""
 
 
 def write_health(path: str, healthy: bool, checked_at: float) -> None:

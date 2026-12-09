@@ -21,7 +21,7 @@ import traceback
 
 from . import cli
 from .config import DEFAULTS, SETTINGS, SettingsStore, connect_args, is_true, settings_pairs
-from .health import FRESH_FOR, HEALTH_FILE, TUNNEL, ProbeError, probe, probe_backup, write_health
+from .health import FRESH_FOR, HEALTH_FILE, TUNNEL, ProbeError, probe_tunnel, write_health
 from .parsing import (
     Status,
     parse_account,
@@ -220,7 +220,8 @@ class Supervisor:
             self._failures = 0
             self._recovery_gen = self._recovery_retry_at = None
             self._failed_since = None
-            self._using_fallback = False
+            if not self._st.connected:
+                self._using_fallback = False
             self._target_failures = 0
         self._next_check = 0.0
         self._next_natpmp = 0.0
@@ -289,11 +290,11 @@ class Supervisor:
         previous = current if self._store.source(env) == "file" else ""
         self._store.save(env, value)
         with self._lock:
-            self._using_fallback = False
             self._target_failures = 0
             connected, user_disconnected = self._st.connected, self._user_disconnected
-        if env == "FALLBACK_COUNTRY":
-            return True, "saved; applies to future reconnects"
+            if env == "FALLBACK_COUNTRY":
+                return True, "saved; applies to future reconnects"
+            self._using_fallback = False
         if not connected:
             if user_disconnected:
                 return True, "saved; applies at next connect"
@@ -303,9 +304,11 @@ class Supervisor:
             return True, "saved; connecting"
         self._withdraw_forwarding()  # cleanup needs the old tunnel's source identity
         self._drop_connection()  # reconnecting: the old connection and its port are gone from here on
+        self._was_connected = False
         say(self._run("disconnect").out)
-        if self._connect():
+        if self._connect(automatic=False):
             with self._lock:
+                self._was_connected = self._st.connected
                 return True, "reconnected" if self._st.connected else "saved; applies at next connect"
         self._store.save(env, previous)
         with self._lock:
@@ -520,7 +523,7 @@ class Supervisor:
             target = "backup country" if self._using_fallback else "primary target"
             log(f"[protonvpn] repeated tunnel failures; switching to {target}")
 
-    def _connect(self) -> bool:
+    def _connect(self, *, automatic: bool = True) -> bool:
         """False means a connection failure; a canceled attempt is handled without backoff or target rollback."""
         with self._lock:
             if self._stop.is_set() or self._user_disconnected:
@@ -540,10 +543,12 @@ class Supervisor:
         with self._lock:
             canceled = canceled or self._stop.is_set() or self._user_disconnected
             if not canceled:
+                count_failure = automatic and use_fallback == self._using_fallback
                 self._counters["connect_attempts_total"] += 1
                 if rejected:
                     self._counters["connect_failures_total"] += 1
-                    self._target_failed()
+                    if count_failure:
+                        self._target_failed()
                     return False
                 self._st = st
                 ok = res.rc == 0 and st.connected
@@ -551,7 +556,7 @@ class Supervisor:
                 self._last_error = "" if ok else (res.out.strip() or f"connect failed (exit code {res.rc})")
                 if ok:
                     self._exit_ip, self._check_error = parse_exit_ip(res.out), ""
-                else:
+                elif count_failure:
                     self._target_failed()
         if canceled:  # stop or the user's disconnect may have preceded this late connect
             if not rejected:  # protocol rejection already made the bounded disconnect attempt
@@ -581,14 +586,10 @@ class Supervisor:
                 return
             generation = self._health_gen
             self._next_probe = now + HEALTH_EVERY  # also when the probe breaks: it must not spin
-        ip = error = ""
         try:  # no lock held: this waits for the network
-            ip = probe(self._tool)
-        except ProbeError as primary_error:
-            try:
-                probe_backup(self._tool)
-            except ProbeError as backup_error:
-                error = f"Cloudflare: {primary_error!s:.70}; Google: {backup_error!s:.70}"
+            ip, error = probe_tunnel(self._tool), ""
+        except ProbeError as exc:
+            ip, error = "", str(exc)
         found = ""
         with self._lock:
             if generation != self._health_gen or not self._st.connected or self._stop.is_set():
