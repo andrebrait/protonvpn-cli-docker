@@ -12,6 +12,7 @@ DEFAULT_PATH = "/config/settings.json"
 DEFAULTS = {"ANONYMOUS_CRASH_REPORTS": "off"}
 BANNER_KEY = "_banner_dismissed"
 TRUE_VALUES = {"true", "1", "yes", "on"}
+COUNTRIES_SYNTAX = "COUNTRIES must contain comma-separated two-letter country codes"
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,7 @@ class Setting:
 
 
 SETTINGS = (
+    Setting("COUNTRIES", None, "text"),
     Setting("SERVER", None, "text"),
     Setting("COUNTRY", None, "text"),
     Setting("FALLBACK_COUNTRY", None, "text"),
@@ -130,6 +132,24 @@ class SettingsStore:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp)
             raise
+
+
+def country_order(value: str) -> tuple[str, ...] | None:
+    """Normalize country codes in preference order. None marks a malformed list."""
+    if not value.strip():
+        return ()
+    codes = tuple(item.strip() for item in value.split(","))
+    if any(len(code) != 2 or not code.isascii() or not code.isalpha() for code in codes):
+        return None
+    return tuple(dict.fromkeys(code.upper() for code in codes))
+
+
+def connection_countries(store: SettingsStore) -> tuple[str, ...] | None:
+    order = country_order(store.effective("COUNTRIES"))
+    if order != ():
+        return order
+    backup = store.effective("FALLBACK_COUNTRY")
+    return ("", backup) if backup else ("",)  # empty target selects the legacy server/country/city profile
 
 
 def connect_args(store: SettingsStore, country_override: str = "") -> list[str]:

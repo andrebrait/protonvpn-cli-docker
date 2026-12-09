@@ -129,9 +129,10 @@ Connection settings default to empty (automatic selection, with optional filters
 
 | Variable | Value / purpose |
 | --- | --- |
+| `COUNTRIES` | Two-letter country codes in preference order, such as `DE, CH, NL`. This list takes priority over the individual server, country, city and backup settings. |
 | `SERVER` | Server name, such as `NL#914`; overrides `COUNTRY` and `CITY` with a warning. |
 | `COUNTRY` | Country code or full name. |
-| `FALLBACK_COUNTRY` | Optional backup country code or name. The supervisor uses it after two failed connects or stalled connections on the primary target. |
+| `FALLBACK_COUNTRY` | Optional backup country code or name when `COUNTRIES` is empty. |
 | `CITY` | City filter. |
 | `P2P` | `true` / `false`; request P2P servers. |
 | `SECURE_CORE` | `true` / `false`; request Secure Core. |
@@ -337,7 +338,9 @@ A failed CLI state check resets traffic-chart continuity before the next connect
 
 After both endpoints have failed for at least 180 seconds on the same connection, the supervisor withdraws connection, port and health publication, disconnects with a five-second timeout, and reconnects with the saved credentials. A reply from either endpoint clears the outage evidence. Failed recovery attempts use 30/60/120/300-second backoff from completion. Normal CLI-state reconnection still checks every `RECONNECT_INTERVAL` seconds. A WebUI disconnect pauses automatic recovery until you connect again or restart the container.
 
-With `FALLBACK_COUNTRY` configured, two failed connects, dropped tunnels, or stalled connections on the current target switch the next attempt to the other target. The backup country overrides the primary server and city filters and keeps the configured feature flags, including P2P. After five minutes of passing checks, earlier failures stop counting toward a switch. A healthy connection stays on its current target. Choose a backup country with eligible P2P servers when using port forwarding.
+Enter your preferred countries under **Country order** in the WebUI or set `COUNTRIES`. For `DE, CH, NL`, the supervisor starts with Germany, tries Switzerland after two failures on Germany, then tries the Netherlands after two failures on Switzerland. It wraps to Germany if the Netherlands also fails twice. The supervisor counts failed connects and dropped or stalled tunnels whose target it recorded. It keeps configured feature filters, including P2P. Choose countries with eligible P2P servers when using port forwarding.
+
+After five minutes of passing checks, earlier failures on the working country stop counting. Saving a new order applies on the next connection attempt. A fresh container start or an explicit Connect while disconnected starts from the first country. Leave Country order blank to use the individual target and optional backup settings.
 
 **Docker health status does not trigger restarts.** `restart: unless-stopped` handles process exits, not an unhealthy status. The supervisor's corroborated tunnel recovery is independent of Docker health status; the restart policy alone does not heal an unhealthy status. A signed-out container intentionally remains unhealthy.
 

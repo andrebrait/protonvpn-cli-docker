@@ -1801,6 +1801,31 @@ class RecoveryTest(HealthCase):
             ("connect", "--country", "CH"),
         ])
 
+    def test_country_order_rotates_and_wraps_with_the_same_p2p_filter(self):
+        self.cli.connect_rc = 1
+        self.make(environ={"COUNTRIES": "de, CH, nl, DE", "SERVER": "US#1", "CITY": "Miami", "P2P": "true"})
+        for advance in (0, 30, 60, 120, 300, 300, 300):
+            self.tick(advance)
+        self.assertEqual(self.cli.argvs("connect"), [
+            ("connect", "--country", country, "--p2p") for country in ("DE", "DE", "CH", "CH", "NL", "NL", "DE")
+        ])
+
+    def test_editing_country_order_uses_the_new_order_on_the_next_connection(self):
+        self.make()
+        self.store.save("COUNTRIES", "DE, CH, NL")
+        self.tick()
+        self.assertTrue(self.sup.apply_setting("COUNTRIES", "NL, CH, DE")[0])
+        self.assertEqual(self.cli.argvs("disconnect"), [])
+        self.cli.connected = False
+        self.tick(30)
+        self.assertEqual(self.cli.argvs("connect"), [("connect", "--country", "DE"), ("connect", "--country", "NL")])
+
+    def test_invalid_country_order_does_not_connect_outside_the_list(self):
+        self.make(environ={"COUNTRIES": "DE, --random"})
+        self.tick()
+        self.assertEqual(self.cli.argvs("connect"), [])
+        self.assertIn("COUNTRIES", self.sup.snapshot()["last_error"])
+
     def test_stable_backup_forgives_prior_failures_without_switching_back(self):
         for minutes, next_country in ((4, "DE"), (5, "CH")):
             with self.subTest(minutes=minutes):

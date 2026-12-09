@@ -10,16 +10,17 @@
   const isTrue = (v) => ["true", "1", "yes", "on"].includes(String(v).trim().toLowerCase());
 
   const GROUPS = [
-    { title: "Connection target", envs: ["SERVER", "COUNTRY", "FALLBACK_COUNTRY", "CITY", "P2P", "SECURE_CORE", "TOR"] },
+    { title: "Connection target", envs: ["COUNTRIES", "SERVER", "COUNTRY", "FALLBACK_COUNTRY", "CITY", "P2P", "SECURE_CORE", "TOR"] },
     {
       title: "Preferences",
       envs: ["NETSHIELD", "PORT_FORWARDING", "VPN_ACCELERATOR", "MODERATE_NAT", "IPV6", "CUSTOM_DNS", "ANONYMOUS_CRASH_REPORTS"],
     },
   ];
   const FIELDS = {
-    SERVER: { label: "Server", placeholder: "NL#914", hint: "A server name. Overrides country and city." },
-    COUNTRY: { label: "Country", placeholder: "NL or Netherlands", hint: "Connects to the fastest server there." },
-    FALLBACK_COUNTRY: { label: "Backup country", placeholder: "CH or Switzerland", hint: "Used after two VPN failures on the primary target." },
+    COUNTRIES: { label: "Country order", placeholder: "DE, CH, NL", hint: "Enter country codes in preference order. Leave blank to use the server, country, city and backup settings." },
+    SERVER: { label: "Server", placeholder: "NL#914", hint: "Takes priority over Country and City when Country order is blank." },
+    COUNTRY: { label: "Country", placeholder: "NL or Netherlands" },
+    FALLBACK_COUNTRY: { label: "Backup country", placeholder: "CH or Switzerland", hint: "Applies when Country order is blank." },
     CITY: { label: "City", placeholder: "Amsterdam" },
     P2P: { label: "P2P servers" },
     SECURE_CORE: { label: "Secure Core" },

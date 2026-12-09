@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from urllib.parse import parse_qs, urlsplit
 
-from .config import CHOICES, SETTINGS
+from .config import CHOICES, COUNTRIES_SYNTAX, SETTINGS, country_order
 
 OPEN_WARNING = "[webui] WARNING: WEBUI_PASSWORD is not set; the WebUI is open to anyone who can reach it"
 CSRF_HEADER, CSRF_VALUE = "X-Requested-With", "protonvpn-webui"
@@ -84,6 +84,8 @@ def invalid_value(env: str, value: str) -> str:
         return f"must be one of: {', '.join(CHOICES[env])}"
     if kind == "bool" and value not in ("", "true", "false"):
         return "must be true or false"
+    if env == "COUNTRIES" and country_order(value) is None:
+        return COUNTRIES_SYNTAX
     if env in OPTION_RISK and value.lstrip().startswith("-"):
         return "must not start with '-'"
     if env == "CUSTOM_DNS" and value and not custom_dns_ok(value):

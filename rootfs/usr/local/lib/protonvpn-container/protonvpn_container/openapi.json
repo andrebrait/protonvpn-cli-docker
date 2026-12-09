@@ -1740,6 +1740,7 @@
           "env": {
             "type": "string",
             "enum": [
+              "COUNTRIES",
               "SERVER",
               "COUNTRY",
               "FALLBACK_COUNTRY",
@@ -1918,6 +1919,7 @@
           "env": {
             "type": "string",
             "enum": [
+              "COUNTRIES",
               "SERVER",
               "COUNTRY",
               "FALLBACK_COUNTRY",
@@ -1937,7 +1939,7 @@
           "value": {
             "type": "string",
             "maxLength": 256,
-            "description": "Empty clears the saved value. Choice values come from GET /settings; bool values are true or false. CUSTOM_DNS: off, on, or on --dns <comma-separated IPs>. Target fields must not start with a dash; control characters are rejected."
+            "description": "Empty clears the saved value. Choice values come from GET /settings and bool values are true or false. COUNTRIES accepts comma-separated two-letter codes in preference order. CUSTOM_DNS accepts off, on, or on --dns <comma-separated IPs>. Target fields must not start with a dash. Control characters are rejected."
           }
         },
         "required": [

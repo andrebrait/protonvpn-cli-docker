@@ -20,7 +20,9 @@ import time
 import traceback
 
 from . import cli
-from .config import DEFAULTS, SETTINGS, SettingsStore, connect_args, is_true, settings_pairs
+from .config import (
+    COUNTRIES_SYNTAX, DEFAULTS, SETTINGS, SettingsStore, connect_args, connection_countries, is_true, settings_pairs,
+)
 from .health import FRESH_FOR, HEALTH_FILE, TUNNEL, ProbeError, probe_tunnel, write_health
 from .parsing import (
     Status,
@@ -139,8 +141,8 @@ class Supervisor:
         self._health_write_failed = False
         self._failed_since: float | None = None
         self._healthy_since: float | None = None
-        self._using_fallback = False
-        self._connected_fallback_country: str | None = None  # None when the CLI connected outside the supervisor
+        self._target_country = ""
+        self._connected_country: str | None = None  # None when the CLI connected outside the supervisor
         self._target_failures = 0
         self._connect_request = 0
         self._recovery_gen: int | None = None
@@ -224,7 +226,7 @@ class Supervisor:
             self._recovery_gen = self._recovery_retry_at = None
             self._failed_since = None
             if not self._st.connected:
-                self._using_fallback = False
+                self._target_country = ""
             self._target_failures = 0
         self._next_check = 0.0
         self._next_natpmp = 0.0
@@ -292,14 +294,18 @@ class Supervisor:
             return True, "unchanged"
         previous = current if self._store.source(env) == "file" else ""
         self._store.save(env, value)
+        if env in ("SERVER", "COUNTRY", "CITY", "FALLBACK_COUNTRY") and self._store.effective("COUNTRIES").strip():
+            return True, "saved; applies when country order is cleared"
         with self._lock:
             self._target_failures = 0
             connected, user_disconnected = self._st.connected, self._user_disconnected
-            if env == "FALLBACK_COUNTRY":
-                if not value:
-                    self._using_fallback = False
+            if env in ("COUNTRIES", "FALLBACK_COUNTRY"):
+                if env == "COUNTRIES" or not value:
+                    self._target_country = ""
+                elif self._target_country:
+                    self._target_country = value  # keep the legacy backup selected when editing its country
                 return True, "saved; applies to future reconnects"
-            self._using_fallback = False
+            self._target_country = ""
         if not connected:
             if user_disconnected:
                 return True, "saved; applies at next connect"
@@ -365,7 +371,7 @@ class Supervisor:
             if self._stop.is_set():
                 return
             if st.connected and not self._was_connected:
-                self._connected_fallback_country = None
+                self._connected_country = None
             self._signed_in, self._account, self._st, self._check_error = bool(account), account, st, ""
             disconnect = self._disconnect_pending and self._user_disconnected
         disconnect_failed = False
@@ -521,16 +527,17 @@ class Supervisor:
 
     def _target_failed(self, *, connected: bool = False) -> None:
         """Count a failure on the current target while holding _lock."""
-        backup = self._store.effective("FALLBACK_COUNTRY")
-        if not backup:
+        targets = connection_countries(self._store)
+        if targets is None or len(targets) < 2:
             return
-        if connected and self._connected_fallback_country != (backup if self._using_fallback else ""):
+        index = targets.index(self._target_country) if self._target_country in targets else 0
+        if connected and self._connected_country != targets[index]:
             return
         self._target_failures += 1
         if self._target_failures >= FAILOVER_AFTER:
-            self._using_fallback = not self._using_fallback
+            self._target_country = targets[(index + 1) % len(targets)]
             self._target_failures = 0
-            target = "backup country" if self._using_fallback else "primary target"
+            target = self._target_country or "primary target"
             log(f"[protonvpn] repeated tunnel failures; switching to {target}")
 
     def _connect(self, *, automatic: bool = True) -> bool:
@@ -542,9 +549,14 @@ class Supervisor:
             return False
         self._mappings.clear()  # a fresh connect may have a different Proton source identity
         with self._lock:
-            use_fallback = self._using_fallback
+            selected = self._target_country
             request = self._connect_request
-        country = self._store.effective("FALLBACK_COUNTRY") if use_fallback else ""
+        targets = connection_countries(self._store)
+        if targets is None:
+            with self._lock:
+                self._last_error = COUNTRIES_SYNTAX
+            return False
+        country = selected if selected in targets else targets[0]
         res = self._run("connect", *connect_args(self._store, country))
         say(res.out)
         with self._lock:
@@ -567,8 +579,7 @@ class Supervisor:
                 self._last_error = "" if ok else (res.out.strip() or f"connect failed (exit code {res.rc})")
                 if ok:
                     self._exit_ip, self._check_error = parse_exit_ip(res.out), ""
-                    self._connected_fallback_country = country
-                    self._using_fallback = bool(country)
+                    self._connected_country = self._target_country = country
                 elif count_failure:
                     self._target_failed()
         if canceled:  # stop or the user's disconnect may have preceded this late connect
@@ -691,8 +702,8 @@ class Supervisor:
         self._unapplied_checks = 0
         with self._lock:
             self._settings_errors = {}
-            self._using_fallback = False
-            self._connected_fallback_country = None
+            self._target_country = ""
+            self._connected_country = None
             self._target_failures = 0
 
     def _wanted(self) -> list[tuple[str, list[str]]]:
