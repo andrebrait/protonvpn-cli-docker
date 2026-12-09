@@ -140,8 +140,9 @@ class Supervisor:
         self._failed_since: float | None = None
         self._healthy_since: float | None = None
         self._using_fallback = False
-        self._connected_fallback_country = ""
+        self._connected_fallback_country: str | None = None  # None when the CLI connected outside the supervisor
         self._target_failures = 0
+        self._connect_request = 0
         self._recovery_gen: int | None = None
         self._recovery_retry_at: float | None = None
         self._lease_end = self._lease_timer = None  # of the published port: the timer clears it unless a renewal replaced it
@@ -217,6 +218,7 @@ class Supervisor:
 
     def request_connect(self) -> None:
         with self._lock:
+            self._connect_request += 1
             self._user_disconnected = self._disconnect_pending = False
             self._failures = 0
             self._recovery_gen = self._recovery_retry_at = None
@@ -362,6 +364,8 @@ class Supervisor:
         with self._lock:
             if self._stop.is_set():
                 return
+            if st.connected and not self._was_connected:
+                self._connected_fallback_country = None
             self._signed_in, self._account, self._st, self._check_error = bool(account), account, st, ""
             disconnect = self._disconnect_pending and self._user_disconnected
         disconnect_failed = False
@@ -539,6 +543,7 @@ class Supervisor:
         self._mappings.clear()  # a fresh connect may have a different Proton source identity
         with self._lock:
             use_fallback = self._using_fallback
+            request = self._connect_request
         country = self._store.effective("FALLBACK_COUNTRY") if use_fallback else ""
         res = self._run("connect", *connect_args(self._store, country))
         say(res.out)
@@ -549,7 +554,7 @@ class Supervisor:
         with self._lock:
             canceled = canceled or self._stop.is_set() or self._user_disconnected
             if not canceled:
-                count_failure = automatic and use_fallback == self._using_fallback
+                count_failure = automatic and request == self._connect_request
                 self._counters["connect_attempts_total"] += 1
                 if rejected:
                     self._counters["connect_failures_total"] += 1
@@ -687,7 +692,7 @@ class Supervisor:
         with self._lock:
             self._settings_errors = {}
             self._using_fallback = False
-            self._connected_fallback_country = ""
+            self._connected_fallback_country = None
             self._target_failures = 0
 
     def _wanted(self) -> list[tuple[str, list[str]]]:

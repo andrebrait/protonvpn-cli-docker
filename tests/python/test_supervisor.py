@@ -1879,6 +1879,37 @@ class RecoveryTest(HealthCase):
         self.tick(300)
         self.assertEqual(self.cli.argvs("connect")[-2:], [("connect", "--country", "DE")] * 2)
 
+    def test_a_connect_reset_excludes_a_late_failure_on_the_same_target(self):
+        primary = ("connect", "--country", "DE")
+        backup = ("connect", "--country", "CH")
+        self.cli.connect_rc = 1
+        self.make(environ={"COUNTRY": "DE", "FALLBACK_COUNTRY": "CH"})
+        self.cli.during[primary] = self.sup.request_connect
+        self.tick()
+        del self.cli.during[primary]
+        self.tick(30)
+        self.tick(60)
+        self.tick(120)
+        self.assertEqual(self.cli.argvs("connect"), [primary, primary, primary, backup])
+
+    def test_an_adopted_tunnel_does_not_inherit_the_previous_tunnels_target(self):
+        primary = ("connect", "--country", "DE")
+        self.make(environ={"COUNTRY": "DE", "FALLBACK_COUNTRY": "CH"})
+        self.tick()
+        # A failed state check makes continuity with the managed tunnel unknown.
+        self.cli.responses[("status",)] = Result(1, "NetworkManager unavailable")
+        self.tick(30)
+        del self.cli.responses[("status",)]
+        self.cli.connected = False
+        self.cli.connect_rc = 1
+        self.tick(30)  # first failed connect on the primary
+        self.cli.connected = True  # operator connects directly while the supervisor waits
+        self.tick(30)
+        self.assertEqual(self.cli.argvs("connect"), [primary, primary])
+        self.cli.connected = False
+        self.tick(30)
+        self.assertEqual(self.cli.argvs("connect"), [primary, primary, primary])
+
     def test_a_late_successful_backup_connect_still_counts_as_a_backup_tunnel(self):
         self.cli.connect_rc = 1
         self.make(environ={"COUNTRY": "DE", "FALLBACK_COUNTRY": "CH"})
