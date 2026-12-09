@@ -6,18 +6,18 @@ Run as `python3 -m protonvpn_container.health`: exit status 0 when the superviso
 import ipaddress
 import json
 import os
-import socket
 import sys
 import time
 
 TUNNEL = "proton0"
 # An IPv4 HTTPS echo, asked only through the tunnel interface. It is not Proton's API: that refuses requests from VPN exits.
-PROBE_URL = "https://api.ipify.org"
+PROBE_URL = "https://1.1.1.1/cdn-cgi/trace"
+BACKUP_URL = "https://8.8.8.8/resolve?name=example.com&type=A"
 PROBE_MAX_TIME = 5  # curl's own limit on the whole request
 PROBE_TIMEOUT = 6  # the subprocess's: a second more, for curl to report its failure
-PROBE_MAX_BYTES = 128
+PROBE_MAX_BYTES = 1024
 HEALTH_FILE = "/run/protonvpn-container/health.json"
-FRESH_FOR = 60  # seconds a successful probe vouches for the tunnel
+FRESH_FOR = 90  # allow the one-minute probe interval plus time for the next check to finish
 REASON_MAX = 160
 
 
@@ -25,8 +25,7 @@ class ProbeError(Exception):
     """A failed probe; the message is a short reason fit for the WebUI."""
 
 
-def probe(tool, url: str = PROBE_URL) -> str:
-    """The public IPv4 address the echo saw through the tunnel; raises ProbeError for anything else."""
+def _fetch(tool, url: str) -> str:
     res = tool(
         "curl", "--interface", f"if!{TUNNEL}", "--ipv4", "--max-time", str(PROBE_MAX_TIME),
         "--max-filesize", str(PROBE_MAX_BYTES), "--noproxy", "*", "--fail", "--silent",
@@ -35,8 +34,14 @@ def probe(tool, url: str = PROBE_URL) -> str:
     if res.rc != 0:
         reason = (res.out.strip().splitlines() or [""])[-1].partition(" after ")[0]
         raise ProbeError(reason[:REASON_MAX] or f"curl exited with code {res.rc}")
+    return res.out
+
+
+def probe(tool, url: str = PROBE_URL) -> str:
+    """The public IPv4 address Cloudflare saw through the tunnel."""
+    addresses = [line.removeprefix("ip=") for line in _fetch(tool, url).splitlines() if line.startswith("ip=")]
     try:
-        ip = ipaddress.IPv4Address(res.out.strip())
+        ip = ipaddress.IPv4Address(addresses[0]) if len(addresses) == 1 else None
     except ValueError:
         ip = None
     # Multicast counts as global for Python, and 0.0.0.0, loopback, link-local, private and shared ranges do not.
@@ -45,21 +50,14 @@ def probe(tool, url: str = PROBE_URL) -> str:
     return str(ip)
 
 
-def active_handshake(tool) -> tuple[str, int] | None:
-    """Exercise the peer without DNS/echo, then read its handshake; unusable evidence is unknown."""
+def probe_backup(tool) -> None:
+    """Confirm IPv4 HTTPS reachability on another network without using the local resolver."""
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
-            udp.settimeout(1)
-            udp.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, f"{TUNNEL}\0".encode())
-            if udp.sendto(b"\0", ("10.2.0.1", 9)) != 1:
-                return None
-    except (OSError, AttributeError):  # SO_BINDTODEVICE is Linux-only
-        return None
-    res = tool("wg", "show", TUNNEL, "latest-handshakes", timeout=2)
-    fields = res.out.split()
-    if res.rc != 0 or len(fields) != 2 or len(fields[1]) > 20 or not fields[1].isascii() or not fields[1].isdigit():
-        return None  # proton0 has one peer; absent/ambiguous output is not a dead peer
-    return fields[0], int(fields[1])
+        response = json.loads(_fetch(tool, BACKUP_URL))
+    except json.JSONDecodeError:
+        response = None
+    if not isinstance(response, dict) or response.get("Status") != 0 or not response.get("Answer"):
+        raise ProbeError("the backup check did not return a DNS answer")
 
 
 def write_health(path: str, healthy: bool, checked_at: float) -> None:

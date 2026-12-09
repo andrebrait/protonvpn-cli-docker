@@ -498,6 +498,7 @@ class SettingsTest(WebuiCase):
             {"env": "SERVER", "value": "-h"},  # would parse as a CLI option
             {"env": "SERVER", "value": "--help"},
             {"env": "COUNTRY", "value": "--random"},
+            {"env": "FALLBACK_COUNTRY", "value": "--random"},
             {"env": "CITY", "value": " -x"},
             {"env": "CITY", "value": "line\nbreak"},
             {"env": "NETSHIELD", "value": "bogus"},
@@ -681,7 +682,7 @@ class TrafficCheckTest(WebuiCase):
             {
                 "connected": True,
                 "tunnel_healthy": False,
-                "health_error": "no successful check in the last 60 s",
+                "health_error": "no successful check in the last 90 s",
                 "health_checked_ago": 75.0,
             },
         )

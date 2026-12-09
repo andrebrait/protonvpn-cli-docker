@@ -25,7 +25,7 @@
       "get": {
         "operationId": "getMetrics",
         "summary": "Prometheus connectivity metrics",
-        "description": "Snapshot-only metrics in Prometheus 0.0.4 text format: protonvpn_signed_in, protonvpn_connected, protonvpn_tunnel_healthy, protonvpn_user_disconnected, protonvpn_port_forwarding_active and protonvpn_health_check_age_seconds gauges; protonvpn_receive_bytes_total and protonvpn_transmit_bytes_total counters; protonvpn_connect_attempts_total, protonvpn_connect_failures_total, protonvpn_recovery_attempts_total, protonvpn_health_checks_total and protonvpn_health_check_failures_total counters since the container started. Boolean gauges are 0 or 1; tunnel health is 0 when unknown, port forwarding is active only while a port is advertised, and health-check age is the age of the last probe on the current connection, omitted until one completes and while no tunnel is connected. Byte counters cover the current connection's WireGuard interface, restart at each connection (use rate() for bytes per second) and are omitted until the first traffic sample. Traffic checks run every 30 seconds while signed in and not user-disconnected; while that tunnel is not connected, each check counts as failed without probing. Connects canceled by a disconnect or shutdown are not counted. No account, IP, server or error labels are exported. Unhealthy VPN states still return 200; use the gauges and counters for VPN alerts and up for scrape failures. Uses its own HTTP basic credentials, METRICS_USERNAME and METRICS_PASSWORD, when both are set, and needs no authentication when both are empty; the API key and WebUI sessions do not apply. WEBUI_ALLOWED_NETWORKS applies as on every route.",
+        "description": "Snapshot-only metrics in Prometheus 0.0.4 text format: protonvpn_signed_in, protonvpn_connected, protonvpn_tunnel_healthy, protonvpn_user_disconnected, protonvpn_port_forwarding_active and protonvpn_health_check_age_seconds gauges; protonvpn_receive_bytes_total and protonvpn_transmit_bytes_total counters; protonvpn_connect_attempts_total, protonvpn_connect_failures_total, protonvpn_recovery_attempts_total, protonvpn_health_checks_total and protonvpn_health_check_failures_total counters since the container started. Boolean gauges are 0 or 1; tunnel health is 0 when unknown, port forwarding is active only while a port is advertised, and health-check age is the age of the last probe on the current connection, omitted until one completes and while no tunnel is connected. Byte counters cover the current connection's WireGuard interface, restart at each connection (use rate() for bytes per second) and are omitted until the first traffic sample. Traffic checks run every 60 seconds while signed in and not user-disconnected; while that tunnel is not connected, each check counts as failed without probing. Connects canceled by a disconnect or shutdown are not counted. No account, IP, server or error labels are exported. Unhealthy VPN states still return 200; use the gauges and counters for VPN alerts and up for scrape failures. Uses its own HTTP basic credentials, METRICS_USERNAME and METRICS_PASSWORD, when both are set, and needs no authentication when both are empty; the API key and WebUI sessions do not apply. WEBUI_ALLOWED_NETWORKS applies as on every route.",
         "servers": [
           {
             "url": "/"
@@ -1644,7 +1644,7 @@
               "boolean",
               "null"
             ],
-            "description": "True only while connected and the last successful IPv4 HTTPS probe through the tunnel is at most 60 seconds old. Null while connected but not yet checked. False when disconnected, failed or stale."
+            "description": "True only while connected and the last successful IPv4 HTTPS probe through the tunnel is at most 90 seconds old. Null while connected but not yet checked. False when disconnected, failed or stale."
           },
           "health_error": {
             "type": "string",
@@ -1742,6 +1742,7 @@
             "enum": [
               "SERVER",
               "COUNTRY",
+              "FALLBACK_COUNTRY",
               "CITY",
               "P2P",
               "SECURE_CORE",
@@ -1919,6 +1920,7 @@
             "enum": [
               "SERVER",
               "COUNTRY",
+              "FALLBACK_COUNTRY",
               "CITY",
               "P2P",
               "SECURE_CORE",

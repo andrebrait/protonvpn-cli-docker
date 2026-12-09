@@ -24,6 +24,7 @@ class Setting:
 SETTINGS = (
     Setting("SERVER", None, "text"),
     Setting("COUNTRY", None, "text"),
+    Setting("FALLBACK_COUNTRY", None, "text"),
     Setting("CITY", None, "text"),
     Setting("P2P", None, "bool"),
     Setting("SECURE_CORE", None, "bool"),
@@ -131,10 +132,10 @@ class SettingsStore:
             raise
 
 
-def connect_args(store: SettingsStore) -> list[str]:
-    server = store.effective("SERVER")
-    country = store.effective("COUNTRY")
-    city = store.effective("CITY")
+def connect_args(store: SettingsStore, country_override: str = "") -> list[str]:
+    server = "" if country_override else store.effective("SERVER")
+    country = country_override or store.effective("COUNTRY")
+    city = "" if country_override else store.effective("CITY")
     args: list[str] = []
     if server:
         if country or city:
