@@ -50,10 +50,11 @@ class ProbeTest(unittest.TestCase):
 
 class BackupProbeTest(unittest.TestCase):
     def test_backup_accepts_an_https_response_through_the_tunnel(self):
-        tool = mock.Mock(side_effect=[Result(28, "timeout"), Result(0, "<html>Google Public DNS</html>")])
+        tool = mock.Mock(side_effect=[Result(28, "timeout"), Result(0, "302")])
         self.assertEqual(probe_tunnel(tool), "")
         args = tool.call_args.args
         self.assertIn("if!proton0", args)
+        self.assertIn("--head", args)
         self.assertEqual(args[-1], "https://8.8.8.8/")
 
     def test_failed_transport_at_both_services_reports_both_errors(self):

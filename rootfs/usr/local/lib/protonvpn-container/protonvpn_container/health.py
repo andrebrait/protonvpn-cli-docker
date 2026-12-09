@@ -6,6 +6,7 @@ Run as `python3 -m protonvpn_container.health`: exit status 0 when the superviso
 import ipaddress
 import json
 import os
+import re
 import sys
 import time
 
@@ -25,11 +26,11 @@ class ProbeError(Exception):
     """A failed probe; the message is a short reason fit for the WebUI."""
 
 
-def _fetch(tool, url: str) -> str:
+def _fetch(tool, url: str, *options: str) -> str:
     res = tool(
         "curl", "--interface", f"if!{TUNNEL}", "--ipv4", "--max-time", str(PROBE_MAX_TIME),
         "--max-filesize", str(PROBE_MAX_BYTES), "--noproxy", "*", "--fail", "--silent",
-        "--show-error", url, timeout=PROBE_TIMEOUT,
+        "--show-error", *options, url, timeout=PROBE_TIMEOUT,
     )
     if res.rc != 0:
         reason = (res.out.strip().splitlines() or [""])[-1].partition(" after ")[0]
@@ -56,7 +57,9 @@ def probe_tunnel(tool) -> str:
         return probe(tool)
     except ProbeError as primary_error:
         try:
-            _fetch(tool, BACKUP_URL)
+            status = _fetch(tool, BACKUP_URL, "--head", "--output", "/dev/null", "--write-out", "%{http_code}")
+            if not re.fullmatch(r"[23][0-9]{2}", status.strip()):
+                raise ProbeError("the backup check did not return a successful HTTP status")
         except ProbeError as backup_error:
             raise ProbeError(f"Cloudflare: {primary_error!s:.70}; Google: {backup_error!s:.70}") from backup_error
     return ""

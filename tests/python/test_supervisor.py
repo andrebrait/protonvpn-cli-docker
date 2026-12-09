@@ -22,7 +22,7 @@ WG = ("wg", "show", "proton0", "transfer")
 SUPERVISOR = "protonvpn_container.supervisor"
 PROBE = ("curl",)
 BACKUP_PROBE = ("curl", "https://8.8.8.8/")
-BACKUP_OK = Result(0, "<html>Google Public DNS</html>")
+BACKUP_OK = Result(0, "302")
 ECHO_IP = "205.147.16.74"
 PROBE_OK = Result(0, f"ip={ECHO_IP}\n")
 BIND_FAILED = Result(45, "curl: (45) Couldn't bind to interface 'proton0' with errno 19: No such device\n")
