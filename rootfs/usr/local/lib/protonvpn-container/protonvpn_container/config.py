@@ -173,7 +173,9 @@ def connect_args(store: SettingsStore, country_override: str = "") -> list[str]:
 def settings_pairs(store: SettingsStore) -> list[tuple[str, list[str]]]:
     pairs = []
     for setting in SETTINGS:
+        if setting.cli_key is None:
+            continue
         words = store.effective(setting.env).split()
-        if setting.cli_key is not None and words:
+        if words:
             pairs.append((setting.cli_key, words))
     return pairs

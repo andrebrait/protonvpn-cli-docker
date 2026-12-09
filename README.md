@@ -340,7 +340,7 @@ After both endpoints have failed for at least 180 seconds on the same connection
 
 Enter your preferred countries under **Country order** in the WebUI or set `COUNTRIES`. For `DE, CH, NL`, the supervisor starts with Germany, tries Switzerland after two failures on Germany, then tries the Netherlands after two failures on Switzerland. It wraps to Germany if the Netherlands also fails twice. The supervisor counts failed connects and dropped or stalled tunnels whose target it recorded. It keeps configured feature filters, including P2P. Choose countries with eligible P2P servers when using port forwarding.
 
-After five minutes of passing checks, earlier failures on the working country stop counting. Saving a new order applies on the next connection attempt. A fresh container start or an explicit Connect while disconnected starts from the first country. Leave Country order blank to use the individual target and optional backup settings.
+After five minutes of passing checks, earlier failures on the working country stop counting. Saving a new order applies on the next connection attempt. A fresh container starts with the first country. Pressing Connect while disconnected resets the order for the next attempt and lets any attempt already underway finish. Leave Country order blank to use the individual target and optional backup settings.
 
 **Docker health status does not trigger restarts.** `restart: unless-stopped` handles process exits, not an unhealthy status. The supervisor's corroborated tunnel recovery is independent of Docker health status; the restart policy alone does not heal an unhealthy status. A signed-out container intentionally remains unhealthy.
 

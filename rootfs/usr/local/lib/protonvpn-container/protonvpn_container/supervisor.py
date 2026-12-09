@@ -370,7 +370,9 @@ class Supervisor:
         with self._lock:
             if self._stop.is_set():
                 return
-            if st.connected and not self._was_connected:
+            previous_server = self._st.server
+            server_changed = previous_server and st.server and previous_server != st.server
+            if st.connected and (not self._was_connected or server_changed):
                 self._connected_country = None
             self._signed_in, self._account, self._st, self._check_error = bool(account), account, st, ""
             disconnect = self._disconnect_pending and self._user_disconnected
@@ -566,7 +568,8 @@ class Supervisor:
         with self._lock:
             canceled = canceled or self._stop.is_set() or self._user_disconnected
             if not canceled:
-                count_failure = automatic and request == self._connect_request
+                current_request = request == self._connect_request
+                count_failure = automatic and current_request
                 self._counters["connect_attempts_total"] += 1
                 if rejected:
                     self._counters["connect_failures_total"] += 1
@@ -579,7 +582,9 @@ class Supervisor:
                 self._last_error = "" if ok else (res.out.strip() or f"connect failed (exit code {res.rc})")
                 if ok:
                     self._exit_ip, self._check_error = parse_exit_ip(res.out), ""
-                    self._connected_country = self._target_country = country
+                    self._connected_country = country
+                    if current_request:
+                        self._target_country = country
                 elif count_failure:
                     self._target_failed()
         if canceled:  # stop or the user's disconnect may have preceded this late connect

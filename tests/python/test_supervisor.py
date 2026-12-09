@@ -1935,17 +1935,32 @@ class RecoveryTest(HealthCase):
         self.tick(30)
         self.assertEqual(self.cli.argvs("connect"), [primary, primary, primary])
 
-    def test_a_late_successful_backup_connect_still_counts_as_a_backup_tunnel(self):
+    def test_an_operator_switch_between_polls_does_not_count_against_the_previous_country(self):
+        primary = ("connect", "--country", "DE")
+        self.make(environ={"COUNTRIES": "DE, CH"})
+        self.cli.responses[("status",)] = [Result(0, "Status: Disconnected\n"), Result(0, STATUS_UP.replace("NL#914", "DE#12"))]
+        self.tick()
+        self.cli.responses[("status",)] = Result(0, STATUS_UP.replace("NL#914", "CH#12"))
+        self.tick(30)
+        del self.cli.responses[("status",)]
+        self.cli.connected = False
         self.cli.connect_rc = 1
-        self.make(environ={"COUNTRY": "DE", "FALLBACK_COUNTRY": "CH"})
+        self.tick(30)
+        self.tick(30)
+        self.assertEqual(self.cli.argvs("connect"), [primary, primary, primary])
+
+    def test_a_late_success_keeps_the_tunnel_and_preserves_a_new_connect_request(self):
+        self.cli.connect_rc = 1
+        self.make(environ={"COUNTRIES": "DE, CH"})
         self.tick()
         self.tick(30)
         self.cli.connect_rc = 0
         self.cli.during[("connect", "--country", "CH")] = self.sup.request_connect
         self.tick(60)
+        self.assertTrue(self.sup.snapshot()["connected"])
         self.cli.connected = False
         self.tick(30)
-        self.assertEqual(self.cli.argvs("connect")[-2:], [("connect", "--country", "CH")] * 2)
+        self.assertEqual(self.cli.argvs("connect")[-2:], [("connect", "--country", "CH"), ("connect", "--country", "DE")])
 
     def test_new_generation_and_successful_echo_restart_the_evidence_grace(self):
         for new_connection in (True, False):
