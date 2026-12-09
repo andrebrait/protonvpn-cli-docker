@@ -1937,17 +1937,25 @@ class RecoveryTest(HealthCase):
 
     def test_an_operator_switch_between_polls_does_not_count_against_the_previous_country(self):
         primary = ("connect", "--country", "DE")
-        self.make(environ={"COUNTRIES": "DE, CH"})
-        self.cli.responses[("status",)] = [Result(0, "Status: Disconnected\n"), Result(0, STATUS_UP.replace("NL#914", "DE#12"))]
-        self.tick()
-        self.cli.responses[("status",)] = Result(0, STATUS_UP.replace("NL#914", "CH#12"))
-        self.tick(30)
-        del self.cli.responses[("status",)]
-        self.cli.connected = False
-        self.cli.connect_rc = 1
-        self.tick(30)
-        self.tick(30)
-        self.assertEqual(self.cli.argvs("connect"), [primary, primary, primary])
+        for missing_server in (False, True):
+            with self.subTest(missing_server=missing_server):
+                self.setUp()
+                self.make(environ={"COUNTRIES": "DE, CH"})
+                self.cli.responses[("status",)] = [
+                    Result(0, "Status: Disconnected\n"), Result(0, STATUS_UP.replace("NL#914", "DE#12")),
+                ]
+                self.tick()
+                if missing_server:
+                    self.cli.responses[("status",)] = Result(0, "Status: Connected\nProtocol: wireguard\n")
+                    self.tick(30)
+                self.cli.responses[("status",)] = Result(0, STATUS_UP.replace("NL#914", "CH#12"))
+                self.tick(30)
+                del self.cli.responses[("status",)]
+                self.cli.connected = False
+                self.cli.connect_rc = 1
+                self.tick(30)
+                self.tick(30)
+                self.assertEqual(self.cli.argvs("connect"), [primary, primary, primary])
 
     def test_a_late_success_keeps_the_tunnel_and_preserves_a_new_connect_request(self):
         self.cli.connect_rc = 1

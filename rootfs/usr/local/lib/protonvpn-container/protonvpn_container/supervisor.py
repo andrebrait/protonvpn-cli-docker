@@ -370,9 +370,7 @@ class Supervisor:
         with self._lock:
             if self._stop.is_set():
                 return
-            previous_server = self._st.server
-            server_changed = previous_server and st.server and previous_server != st.server
-            if st.connected and (not self._was_connected or server_changed):
+            if st.connected and (not self._was_connected or self._st.server != st.server):
                 self._connected_country = None
             self._signed_in, self._account, self._st, self._check_error = bool(account), account, st, ""
             disconnect = self._disconnect_pending and self._user_disconnected
