@@ -680,10 +680,14 @@ class ConnectionStateTest(SupervisorCase):
         self.assertEqual(self.consumer(), (True, 41404, "41404\n"))
 
     def test_a_status_cut_short_by_a_timeout_is_a_failed_state_check(self):
-        self.cli.responses[("status",)] = Result(124, "Status: Connected\nprotonvpn timed out after 120s\n")
-        self.tick(30)
-        self.assertIn("state check failed (rc 124)", self.sup.snapshot()["last_error"])
-        self.assertEqual(self.cli.argvs("disconnect"), [])
+        for status in ("Connected", "Disconnected"):
+            with self.subTest(status=status):
+                self.make()
+                self.tick()
+                self.cli.responses[("status",)] = Result(124, f"Status: {status}\nprotonvpn timed out after 120s\n")
+                self.tick(30)
+                self.assertIn("state check failed (rc 124)", self.sup.snapshot()["last_error"])
+                self.assertEqual((self.cli.argvs("disconnect"), len(self.cli.argvs("connect"))), ([], 1))
 
     def test_a_status_cut_short_with_exit_1_is_a_failed_state_check(self):
         self.cli.responses[("status",)] = Result(1, "Status: Connected\nServer: NL#914 in Amsterdam, Netherlands\nTraceback\n")
