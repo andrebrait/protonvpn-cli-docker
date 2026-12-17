@@ -355,7 +355,11 @@ class Supervisor:
             return
         # Proton's CLI can print a complete status and still exit 1 (an expired certificate, a server list refresh):
         # the printed status is current, and dropping it every check would keep a stall from ever reaching recovery.
-        if info.rc != 0 or (status.rc != 0 and not any(line.startswith("Status: ") for line in status.out.splitlines())):
+        # Only a whole Connected status counts (Protocol is its last line): a timeout can cut it short, and a
+        # Disconnected printed by a failing call must not start a connect over a live tunnel.
+        st = parse_status(status.out)
+        printed = status.rc == 1 and st.connected and bool(st.protocol)
+        if info.rc != 0 or (status.rc != 0 and not printed):
             failed = info if info.rc != 0 else status
             message = f"state check failed (rc {failed.rc}): {failed.out.strip()}"
             log(f"[protonvpn] {message}")
@@ -367,7 +371,7 @@ class Supervisor:
                 self._check_error = message
             self._next_natpmp = 0.0  # the port is requested again at the first good check
             return
-        account, st = parse_account(info.out), parse_status(status.out)
+        account = parse_account(info.out)
         if self._reject_protocol(st):
             with self._lock:
                 self._signed_in, self._account, self._check_error = bool(account), account, ""

@@ -679,6 +679,21 @@ class ConnectionStateTest(SupervisorCase):
         self.tick(1)
         self.assertEqual(self.consumer(), (True, 41404, "41404\n"))
 
+    def test_a_status_cut_short_by_a_timeout_is_a_failed_state_check(self):
+        self.cli.responses[("status",)] = Result(124, "Status: Connected\nprotonvpn timed out after 120s\n")
+        self.tick(30)
+        self.assertIn("state check failed (rc 124)", self.sup.snapshot()["last_error"])
+        self.assertEqual(self.cli.argvs("disconnect"), [])
+
+    def test_a_status_that_fails_partway_or_says_disconnected_is_a_failed_state_check(self):
+        for out in ("Status: Connected\nServer: NL#914 in Amsterdam, Netherlands\nTraceback\n", "Status: Disconnected\n"):
+            with self.subTest(out=out):
+                self.cli.responses[("status",)] = Result(1, out)
+                self.tick(30)
+                self.assertIn("state check failed (rc 1)", self.sup.snapshot()["last_error"])
+                self.assertEqual(self.cli.argvs("disconnect"), [])
+                self.assertEqual(len(self.cli.argvs("connect")), 1)
+
     def test_failed_state_check_is_visible_and_recovers(self):
         self.cli.responses[("status",)] = Result(124, "protonvpn timed out after 120s\n")
         self.tick(30)
@@ -1777,6 +1792,7 @@ class RecoveryTest(HealthCase):
         self.tick()
         self.assertEqual(self.cli.argvs("disconnect"), [("disconnect",)])
         self.assertEqual(len(self.cli.argvs("connect")), 2)
+        self.assertTrue(self.sup.snapshot()["connected"])
 
     def test_passing_backup_keeps_tunnel_healthy_and_cancels_recovery(self):
         self.stuck()
