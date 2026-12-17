@@ -685,14 +685,19 @@ class ConnectionStateTest(SupervisorCase):
         self.assertIn("state check failed (rc 124)", self.sup.snapshot()["last_error"])
         self.assertEqual(self.cli.argvs("disconnect"), [])
 
-    def test_a_status_that_fails_partway_or_says_disconnected_is_a_failed_state_check(self):
-        for out in ("Status: Connected\nServer: NL#914 in Amsterdam, Netherlands\nTraceback\n", "Status: Disconnected\n"):
-            with self.subTest(out=out):
-                self.cli.responses[("status",)] = Result(1, out)
-                self.tick(30)
-                self.assertIn("state check failed (rc 1)", self.sup.snapshot()["last_error"])
-                self.assertEqual(self.cli.argvs("disconnect"), [])
-                self.assertEqual(len(self.cli.argvs("connect")), 1)
+    def test_a_status_cut_short_with_exit_1_is_a_failed_state_check(self):
+        self.cli.responses[("status",)] = Result(1, "Status: Connected\nServer: NL#914 in Amsterdam, Netherlands\nTraceback\n")
+        self.tick(30)
+        self.assertIn("state check failed (rc 1)", self.sup.snapshot()["last_error"])
+        self.assertEqual(self.cli.argvs("disconnect"), [])
+
+    def test_a_disconnected_status_with_exit_1_reconnects(self):
+        # The tunnel dropped while every status call exits 1: the container must not stay down.
+        self.cli.connected = False
+        self.cli.responses[("status",)] = [Result(1, "Status: Disconnected\n"), Result(1, STATUS_UP)]
+        self.tick(30)
+        self.assertEqual(len(self.cli.argvs("connect")), 2)
+        self.assertTrue(self.sup.snapshot()["connected"])
 
     def test_failed_state_check_is_visible_and_recovers(self):
         self.cli.responses[("status",)] = Result(124, "protonvpn timed out after 120s\n")

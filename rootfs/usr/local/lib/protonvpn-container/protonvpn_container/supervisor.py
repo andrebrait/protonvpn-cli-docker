@@ -355,10 +355,9 @@ class Supervisor:
             return
         # Proton's CLI can print a complete status and still exit 1 (an expired certificate, a server list refresh):
         # the printed status is current, and dropping it every check would keep a stall from ever reaching recovery.
-        # Only a whole Connected status counts (Protocol is its last line): a timeout can cut it short, and a
-        # Disconnected printed by a failing call must not start a connect over a live tunnel.
+        # Only a whole status counts: a timeout (124) can cut it short, and Protocol is a Connected status's last line.
         st = parse_status(status.out)
-        printed = status.rc == 1 and st.connected and bool(st.protocol)
+        printed = status.rc == 1 and (bool(st.protocol) if st.connected else "Status: Disconnected" in status.out.splitlines())
         if info.rc != 0 or (status.rc != 0 and not printed):
             failed = info if info.rc != 0 else status
             message = f"state check failed (rc {failed.rc}): {failed.out.strip()}"
