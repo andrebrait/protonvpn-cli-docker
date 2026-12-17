@@ -353,7 +353,9 @@ class Supervisor:
         if self._stop.is_set():
             self._drop_connection()
             return
-        if info.rc != 0 or status.rc != 0:
+        # Proton's CLI can print a complete status and still exit 1 (an expired certificate, a server list refresh):
+        # the printed status is current, and dropping it every check would keep a stall from ever reaching recovery.
+        if info.rc != 0 or (status.rc != 0 and not any(line.startswith("Status: ") for line in status.out.splitlines())):
             failed = info if info.rc != 0 else status
             message = f"state check failed (rc {failed.rc}): {failed.out.strip()}"
             log(f"[protonvpn] {message}")

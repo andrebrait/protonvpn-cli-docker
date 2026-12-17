@@ -1766,6 +1766,18 @@ class RecoveryTest(HealthCase):
         self.tick()
         self.assertEqual(len(self.cli.argvs("connect")), 2)
 
+    def test_a_status_that_exits_nonzero_after_printing_still_lets_a_stall_recover(self):
+        # Proton's CLI prints the status, then exits 1 once its certificate has expired (ExpiredCertificate).
+        self.stuck()
+        self.cli.responses[("status",)] = Result(1, STATUS_UP)
+        for _ in range(6):
+            self.tick(30)  # every state check falls due between the probes
+            self.probe_now()
+        self.assertEqual(self.cli.argvs("disconnect"), [])
+        self.tick()
+        self.assertEqual(self.cli.argvs("disconnect"), [("disconnect",)])
+        self.assertEqual(len(self.cli.argvs("connect")), 2)
+
     def test_passing_backup_keeps_tunnel_healthy_and_cancels_recovery(self):
         self.stuck()
         self.queue_recovery()
