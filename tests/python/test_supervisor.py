@@ -679,6 +679,30 @@ class ConnectionStateTest(SupervisorCase):
         self.tick(1)
         self.assertEqual(self.consumer(), (True, 41404, "41404\n"))
 
+    def test_a_status_cut_short_by_a_timeout_is_a_failed_state_check(self):
+        for status in ("Connected", "Disconnected"):
+            with self.subTest(status=status):
+                self.make()
+                self.tick()
+                self.cli.responses[("status",)] = Result(124, f"Status: {status}\nprotonvpn timed out after 120s\n")
+                self.tick(30)
+                self.assertIn("state check failed (rc 124)", self.sup.snapshot()["last_error"])
+                self.assertEqual((self.cli.argvs("disconnect"), len(self.cli.argvs("connect"))), ([], 1))
+
+    def test_a_status_cut_short_with_exit_1_is_a_failed_state_check(self):
+        self.cli.responses[("status",)] = Result(1, "Status: Connected\nServer: NL#914 in Amsterdam, Netherlands\nTraceback\n")
+        self.tick(30)
+        self.assertIn("state check failed (rc 1)", self.sup.snapshot()["last_error"])
+        self.assertEqual(self.cli.argvs("disconnect"), [])
+
+    def test_a_disconnected_status_with_exit_1_reconnects(self):
+        # The tunnel dropped while every status call exits 1: the container must not stay down.
+        self.cli.connected = False
+        self.cli.responses[("status",)] = [Result(1, "Status: Disconnected\n"), Result(1, STATUS_UP)]
+        self.tick(30)
+        self.assertEqual(len(self.cli.argvs("connect")), 2)
+        self.assertTrue(self.sup.snapshot()["connected"])
+
     def test_failed_state_check_is_visible_and_recovers(self):
         self.cli.responses[("status",)] = Result(124, "protonvpn timed out after 120s\n")
         self.tick(30)
@@ -1765,6 +1789,19 @@ class RecoveryTest(HealthCase):
         self.assertEqual(self.store.effective("COUNTRY"), "Netherlands")
         self.tick()
         self.assertEqual(len(self.cli.argvs("connect")), 2)
+
+    def test_a_status_that_exits_nonzero_after_printing_still_lets_a_stall_recover(self):
+        # Proton's CLI prints the status, then exits 1 once its certificate has expired (ExpiredCertificate).
+        self.stuck()
+        self.cli.responses[("status",)] = Result(1, "WARNING | Reached connection error state: ExpiredCertificate (None)\n" + STATUS_UP)
+        for _ in range(6):
+            self.tick(30)  # every state check falls due between the probes
+            self.probe_now()
+        self.assertEqual(self.cli.argvs("disconnect"), [])
+        self.tick()
+        self.assertEqual(self.cli.argvs("disconnect"), [("disconnect",)])
+        self.assertEqual(len(self.cli.argvs("connect")), 2)
+        self.assertTrue(self.sup.snapshot()["connected"])
 
     def test_passing_backup_keeps_tunnel_healthy_and_cancels_recovery(self):
         self.stuck()
