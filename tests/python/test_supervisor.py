@@ -1784,7 +1784,7 @@ class RecoveryTest(HealthCase):
     def test_a_status_that_exits_nonzero_after_printing_still_lets_a_stall_recover(self):
         # Proton's CLI prints the status, then exits 1 once its certificate has expired (ExpiredCertificate).
         self.stuck()
-        self.cli.responses[("status",)] = Result(1, STATUS_UP)
+        self.cli.responses[("status",)] = Result(1, "WARNING | Reached connection error state: ExpiredCertificate (None)\n" + STATUS_UP)
         for _ in range(6):
             self.tick(30)  # every state check falls due between the probes
             self.probe_now()
